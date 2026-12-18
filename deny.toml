@@ -1,0 +1,61 @@
+# Dependency checks with cargo-deny (https://github.com/EmbarkStudios/cargo-deny).
+# Local usage:
+#   cargo install cargo-deny --locked
+#   cargo deny check licenses     # licenses only
+#   cargo deny check              # licenses, security advisories, duplicates and sources
+
+[graph]
+targets = [
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = true
+
+[licenses]
+# Open, permissive licenses compatible with OxiWG's license (MIT OR Apache-2.0).
+# If a dependency needs another one, add it here with a comment naming the crate that requires it.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",   # boringtun, x25519-dalek, curve25519-dalek, subtle
+    "BSD-1-Clause",
+    "0BSD",
+    "ISC",            # ring (Apache-2.0 AND ISC), untrusted
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",    # unicode-ident
+    "Unlicense",
+    "CC0-1.0",
+    # Weak, file-level copyleft: usable without changing OxiWG's license.
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+# The list is broad on purpose: don't warn about allowed licenses that nothing uses today.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Workspace crates are not published (publish = false).
+ignore = true
+
+[advisories]
+# Known vulnerabilities (RustSec). Unmaintained crates only warn.
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# boringtun: our fork of cloudflare/boringtun (protocol core only, plus security fixes).
+allow-git = ["https://github.com/fsadannn/boringtun-oxiwg"]

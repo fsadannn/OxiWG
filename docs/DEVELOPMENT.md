@@ -1,0 +1,429 @@
+# OxiWG developer guide
+
+Everything about building, testing and changing OxiWG. For what OxiWG is and how to use it, see the
+[README](../README.md).
+
+## Architecture
+
+OxiWG is one Cargo workspace split into three programs:
+
+```
+ oxiwg-tray (user) ─┐                        ┌─ engine: Kernel / Userspace / TAP
+                    ├─ IPC ─ oxiwg-service ──┼─ firewall (kill switch, DNS protection)
+ oxiwg (CLI, user) ─┘   (root/administrator) └─ addresses, routes, DNS
+```
+
+- `oxiwg-service` is the only privileged program. It stores the tunnels, runs at most one active session,
+  watches its health and reconnects.
+- `oxiwg-tray` and `oxiwg` run unprivileged and talk to the service over a local endpoint:
+  `/run/oxiwg.sock` (Linux), `/var/run/oxiwg.sock` (macOS) or `\\.\pipe\oxiwg` (Windows), overridable
+  with `OXIWG_SOCKET`.
+- The online DNS leak test runs in the unprivileged clients, not in the service.
+
+### Crates
+
+| Crate                                    | What it does                                                                                                                               |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `oxiwg-config`                           | Tunnel model and `.conf` reading/writing                                                                                                   |
+| `oxiwg-platform`                         | Traits each OS implements: `TunnelBackend`, `Device`, `Routes`, `Dns`, `Firewall`, `Platform`                                              |
+| `oxiwg-platform-win` / `-mac` / `-linux` | Per-OS implementation (each only builds on its own OS)                                                                                     |
+| `oxiwg-engine`                           | Userspace WireGuard engine (`boringtun`), shared by Userspace and TAP                                                                      |
+| `oxiwg-l2`                               | Ethernet layer for the TAP engine: framing, ARP and Neighbor Discovery for a virtual gateway                                               |
+| `oxiwg-manager`                          | Brings a tunnel up and down: engine, firewall, addresses, routes, pinned server route and DNS, with rollback; health checks and reconnect  |
+| `oxiwg-ipc`                              | Messages between the service and its clients over a named pipe or Unix socket                                                              |
+| `oxiwg-daemon`                           | Service logic: stored tunnels, the active session, history, latency, health checks and request handling                                    |
+| `oxiwg-service`                          | Privileged service/daemon binary (`oxiwg-service`)                                                                                         |
+| `oxiwg-dnsleak`                          | DNS leak test: the online probe through bash.ws and the verdict the UI and CLI show                                                        |
+| `oxiwg-reports`                          | Local crash reports (panic hook, every build) and, with the `usage-log` feature, the usage log, verbose mode, scrubbing and the zip export |
+| `oxiwg-cli`                              | `oxiwg` command                                                                                                                            |
+| `oxiwg-tray`                             | Tray app with an on-demand iced window                                                                                                     |
+
+### IPC protocol
+
+`oxiwg-ipc` sends length-prefixed [postcard](https://docs.rs/postcard) frames:
+
+```
+u32 LE length | u16 LE protocol version | postcard payload
+```
+
+`length` counts the version and the payload and is at most `MAX_FRAME` (16 MiB). Postcard is not
+self-describing, so both ends must speak the same `PROTOCOL_VERSION`; a mismatch fails with a clear
+error. **Bump `PROTOCOL_VERSION` (its `BASE_VERSION`) whenever a `Request`/`Response` type changes
+shape.** Debug logging of messages is redacted (no keys). Builds with the `usage-log` feature have extra
+variants at the end of `Request`/`Response` and set the version's high bit (`0x8000`), so a usage-log
+tray and a normal service (or the other way round) refuse each other instead of misreading frames.
+
+Endpoint security: on Unix the socket is owned by root with the `oxiwg` group (or `sudo`/`wheel`, or
+`admin` on macOS); the on-demand helper's socket belongs to the user who started it. On Windows the pipe
+lets administrators and interactive users read and write, and rejects remote clients.
+
+### How the service starts
+
+- **Helper (default).** When the tray finds no service, it runs `oxiwg-service run --helper` elevated
+  (UAC on Windows, `pkexec` on Linux, `osascript` on macOS). Quitting the tray stops it; a helper with no
+  client for 60 s stops by itself.
+- **Installed service.** `oxiwg-service install|uninstall` registers a Windows service "OxiWG", a launchd
+  daemon `com.oxiwg.service` or a systemd unit `oxiwg.service`. The tray's _Startup_ settings call it,
+  and also handle starting the tray at login (`Run` registry key, `~/.config/autostart` or a LaunchAgent).
+- On start, the service removes what a crashed run may have left: the `inet oxiwg` nftables table and
+  the `oxiwg0` interface on Linux, the pf anchor's rules and DNS settings on macOS, and on Windows the
+  OxiWG WFP sublayer and its filters (our sessions are dynamic, so Windows normally drops them itself;
+  this covers anything that outlived the process anyway). It does this only after it owns the IPC
+  endpoint (the Windows pipe's first instance is created in `Listener::bind`), so a second service
+  exits with "already running" without touching the kill switch of the one that is running. The
+  helper and the Windows service log to
+  `oxiwg-service.log` next to the tunnels folder.
+
+### Per-platform notes
+
+**Linux.** Userspace uses `/dev/net/tun` with segmentation offload (TSO/GSO) and UDP GRO/GSO on by
+default (`OXIWG_TUN_OFFLOAD=0` turns TUN offload off). Kernel uses the `wireguard` module over netlink.
+The kill switch and DNS protection are an nftables table `inet oxiwg`.
+
+**Windows.** One executable: `wintun.dll` (Userspace) and `wireguard.dll` (Kernel, WireGuardNT) are
+embedded, and so is the TAP-Windows6 installer (`tap-windows-9.24.7-I601-Win10.exe`, signed by OpenVPN
+Inc., drivers for amd64, arm64 and x86). When building for Windows, `crates/platform-win/build.rs`
+downloads the official zips and the installer (pinned version and SHA-256) with `curl` and `tar`.
+Offline, put both DLLs for your architecture and the installer renamed to `tap-windows.exe` in a folder
+and build with `OXIWG_DLL_DIR=<folder>`. At runtime they are extracted to `%ProgramFiles%\OxiWG\lib` (only
+administrators can write there), their SHA-256 is checked and they are loaded by full path. Adapters are
+named `OxiWG`. DNS uses `SetInterfaceDnsSettings` (Windows 10 2004+). The kill switch uses WFP.
+Tunnel files are encrypted with DPAPI for the service account.
+
+**macOS.** Creates a `utunN` interface. DNS is changed on every network service with `networksetup`
+and restored on teardown. The kill switch and DNS protection load pf rules into the `com.apple/oxiwg`
+anchor (the stock `/etc/pf.conf` already evaluates `com.apple/*`), enabling pf with a reference that is
+released on teardown.
+
+**TAP engine.** The adapter has a MAC and the tunnel looks like an Ethernet link with a router on it:
+`oxiwg-l2` plays a virtual gateway (MAC `02:6f:78:69:77:67`) that answers ARP and IPv6 Neighbor
+Discovery, and routes go through it instead of being on-link. The gateway is the first host of the
+tunnel's subnet (`10.0.0.2/24` → `10.0.0.1`); a `/32` address is widened to `/24` so the gateway is
+on-link. The IPv6 gateway is `fe80::1`. On Windows it takes the first free TAP-Windows6 (`tap0901`)
+adapter, sets it connected, sets its MTU and makes the driver's DHCP answer with the tunnel's address.
+If there is no `tap0901` adapter at all, it extracts the embedded installer to `%ProgramFiles%\OxiWG\lib`,
+checks its SHA-256, runs it with `/S` (silent; the helper is already elevated) and waits for the new
+adapter. An adapter that opens but refuses the TAP-Windows6 requests, or reports a driver older than
+9.21 (NDIS 5 `tap0901`, often left by other programs), counts as broken: when no adapter works and
+none is merely in use by another program, the installer runs once more per service run (finding
+`tap0901` adapters, it updates their driver instead of adding one) and OxiWG tries again. Errors name
+each adapter and the request that failed. TAP-Windows is GPLv2: it runs as a separate program, and its license and source pointer are in
+`third-party/`.
+On Linux it uses `/dev/net/tun` in TAP mode, which serves to test the Ethernet layer.
+
+**Allow local network.** Private ranges are routed over the physical network's gateway and, with the
+kill switch, let through together with link-local and multicast. The VPN keeps ranges covered by an
+`AllowedIPs` entry (other than `0.0.0.0/0`), more specific `AllowedIPs` inside a range, and ranges holding
+the tunnel's own address or DNS server. DNS protection still applies to the LAN's DNS.
+
+### The window
+
+The tray window uses [iced](https://iced.rs). It renders with wgpu by default; the status card is a WGSL
+shader (`crates/tray/src/ui/glow.wgsl`). Without a GPU, or with _Light mode_ in Settings, it uses the
+tiny-skia software renderer without the shader. On Linux the tray icon uses StatusNotifierItem (`ksni`).
+
+Animation frames (`Message::Frame`) only run while `App::animating()` is true: window focused, Tunnels
+page, and the _Animations_ level allows it (`crates/tray/src/motion.rs`). At the default _Reduced_ level a
+state change starts a `Transition` (about 1.6 s of frames) and the window is otherwise redrawn only on IPC
+updates. The speed graph is drawn into a `canvas::Cache` that is cleared only when a new sample arrives.
+
+## Building
+
+Needs the stable Rust toolchain (`rust-toolchain.toml` pins `stable` with `rustfmt` and `clippy`).
+
+```sh
+cargo build --workspace                 # debug
+cargo build --release -p oxiwg-tray -p oxiwg-service -p oxiwg-cli
+```
+
+The release profile uses fat LTO with one codegen unit, and optimizes some large UI/GPU dependencies for
+size. The dev profile keeps only line tables (`debug = "line-tables-only"`): backtraces still have file
+and line, and `target/debug` stays much smaller.
+
+### Release package (`cargo xtask dist`)
+
+`cargo xtask dist` builds the release binaries for your machine and collects everything a tester needs
+in `dist/oxiwg-<commit>-<platform>/` (`-dirty` is added to the commit with uncommitted changes). The
+_Release build_ workflow runs the same command, so a local package matches the CI one:
+
+```text
+oxiwg-tray, oxiwg-service, oxiwg     .exe on Windows (wintun.dll and wireguard.dll are embedded)
+README.md, LICENSE-MIT, LICENSE-APACHE
+windows-testing.md                   Windows only
+THIRD-PARTY/
+  rust-dependencies.txt              license texts of every Rust crate in the build (cargo-about)
+  Inter-LICENSE.txt, JetBrainsMono-LICENSE.txt
+  every file in third-party/windows/ Windows only: Wintun, WireGuardNT...
+```
+
+```sh
+cargo install cargo-about --locked --features cli   # once (prerequisite); needed for rust-dependencies.txt
+cargo xtask dist                                    # host target
+cargo xtask dist --target x86_64-pc-windows-msvc    # another target (rustup target add it first)
+cargo xtask dist --no-build                         # repackage what is already built
+cargo xtask dist --no-notices                       # quick local test without cargo-about
+cargo xtask help
+```
+
+Without cargo-about, `cargo xtask dist` offers to install it when run in a terminal (and fails with the
+command to run in scripts and CI). On `*-windows-msvc` targets it adds `-C target-feature=+crt-static` to your `RUSTFLAGS`, so the `.exe`
+files need no Visual C++ redistributable. The Windows build downloads the pinned Wintun and WireGuardNT
+zips (see `crates/platform-win/build.rs`); offline, point `OXIWG_DLL_DIR` at a folder with both DLLs.
+The xtask itself is `xtask/` (standard library only), run through the alias in `.cargo/config.toml`.
+
+**Third-party licenses.** Licenses of non-Rust components embedded in the binaries live in
+[`third-party/`](../third-party/README.md), copied verbatim from the pinned downloads; update them together
+with `build.rs`. A new Windows component only needs its license file in `third-party/windows/` and a row
+in `third-party/README.md`. The Rust crates' notices come from `cargo about` with
+[`about.toml`](../about.toml) (keep its `accepted` list in sync with `deny.toml`) and the
+[`about.hbs`](../about.hbs) template.
+
+### Windows installer (`cargo xtask dist --installer`)
+
+With `--installer`, a Windows `dist`/`dist-log` also turns the folder into a setup program with
+[NSIS](https://nsis.sourceforge.io) 3.08 or newer (preinstalled on GitHub's Windows runners; `apt install
+nsis` or `brew install makensis` builds the same installer on Linux or macOS):
+`dist/oxiwg-<version>-windows-x64[-usagelog]-setup.exe`. The script is
+[`installer/windows/oxiwg.nsi`](../installer/windows/oxiwg.nsi). The xtask passes it the version and a
+generated list of the packaged files (`target/<package>-files.nsh`), so the uninstaller deletes exactly
+what was installed. It looks for the compiler in `MAKENSIS`, then `Program Files\NSIS`, then `PATH`.
+
+```sh
+cargo xtask dist --installer                  # build, package and make the setup program
+cargo xtask dist --no-build --installer       # only repackage what is already built
+```
+
+How it behaves:
+
+- Per machine, in `Program Files\OxiWG` (administrator rights): the elevated helper and the service run
+  these files, so users can't change them. It is also where the service extracts its DLLs (`lib\`).
+  Registered in _Settings → Apps_ under `HKLM\…\Uninstall\OxiWG`; never rename that key.
+- **Version.** `VERSION` is `[workspace.package] version` in `Cargo.toml`. A setup program refuses to run
+  over a newer installed version (Cargo-style comparison: `1.0.0` > `1.0.0-beta.2`; exit code 3 when
+  silent), upgrades an older one in place and repairs the same one.
+- **Upgrade order.** Before copying, it runs the *installed* `oxiwg-tray --quit` (asks the running tray
+  to quit through its single-instance event, which also stops its helper; exit code 0 quit, 2 none was
+  running, 1 still running) and `oxiwg-service stop` (stops the Windows service, keeping its
+  registration, and any helper left). The old programs do it, so they speak the IPC version of what is
+  running. A program whose file is still locked after that is ended with `taskkill`. Afterwards, if the
+  service was installed (or the _Background service_ component / `/SERVICE` is chosen), it runs
+  `oxiwg-service install`, which re-registers and starts it. The tray is started unelevated through
+  Explorer: from the finish page, or after a silent upgrade if it was running before.
+- **Uninstall** quits the tray, runs `oxiwg-service stop` and `uninstall`, deletes the listed files,
+  `lib\` and the tray's _Start at login_ entry when it points to the install folder, and asks (default:
+  no; silent: no) before deleting `%ProgramData%\OxiWG` and `%APPDATA%\OxiWG`.
+- The installer is not code-signed, so SmartScreen warns about an unknown publisher.
+
+**Releasing a version.** Bump `version` in `[workspace.package]` (`Cargo.toml`) and merge it; then run
+the _Release build_ workflow with **release_tag** `v<version>`. The workflow refuses a tag that doesn't
+match the version, because the installer decides between upgrade and downgrade by that version.
+
+### Usage-log build (`cargo xtask dist-log`)
+
+`cargo xtask dist-log` takes the same options as `dist` and builds the same release binaries with the
+`usage-log` feature of `oxiwg-service`, `oxiwg-tray` and `oxiwg-cli`, into
+`dist/oxiwg-<commit>-<platform>-usagelog/`. The _Release build_ workflow's **usage_log** box runs it. What
+the build does for users is in the [README](../README.md#usage-log-build); how it is put together:
+
+- The feature is off by default in every crate (`oxiwg-reports`, `oxiwg-ipc`, `oxiwg-daemon`,
+  `oxiwg-service`, `oxiwg-tray`, `oxiwg-cli`). Normal builds compile none of the code: modules, IPC
+  variants and match arms are behind `#[cfg(feature = "usage-log")]`.
+- Events are recorded with `oxiwg_reports::usage!("event", { "key": value, ... })`. Without the
+  feature the macro expands to dead code (`if false`) that only borrows the values, so call sites need
+  no `cfg` and no unused-variable warnings appear; nothing is evaluated or kept.
+- `oxiwg_reports::usage` writes `usage-<day>.jsonl` (events, one JSON object per line with `t` and
+  `ev`) and `service-<day>.log` (a second `tracing` layer copying the service log) into
+  `<data folder>/usage`, rotating per UTC day and every 8 MB, and deleting the oldest files beyond 50 MB.
+  Every line goes through `scrub` (public IPs cut to their first half, key-shaped strings replaced,
+  MAC addresses cut to their maker's half, the host name and `Users\<name>` / `/home/<name>` folders
+  replaced). Warnings and errors from `tracing` are also recorded as `log` events (without the `log.*`
+  fields, which name source files on the build machine).
+- Events: `service_start`/`service_stop`, `connect` (engine, options as set and as applied:
+  `dns_protected`, `kill_switch_on`, `took_ms`), `settings_applied` (settings changed while connected),
+  `engine_unavailable`, `connect_failed`, `disconnect` (reason, duration, bytes, reconnects),
+  `handshake_stale`, `reconnect` and `reconnect_failed` (cause, attempt), `network_change` (adapters
+  added/removed), `sleep` (minutes without a summary: the machine slept), `minute` (bytes,
+  `rx_kbit_s`/`tx_kbit_s`, latency probe/samples/lost/loss_pct/min/avg/max, handshake age), `verbose`,
+  `usage_log`, `export`, `log`.
+- A TCP latency probe that takes ≥ 900 ms on a path that normally answers in under 450 ms lost its
+  first SYN (TCP resends it after about 1 s): it counts as lost, not as a slow round trip.
+- The trace log leaves out the tray's `Status`/`WaitChange` polling; it logs a `status changed` line
+  when a tunnel's state, settings or error change.
+  In this build latency is probed whenever a tunnel is up, not only while the window watches it.
+- Verbose mode swaps the service's `EnvFilter` through a `reload` layer to `<OXIWG_LOG or info>,oxiwg=trace`;
+  its end time lives in `usage/verbose-until`, checked every 20 s. `usage/disabled` marks recording off.
+- The export (`Request::ExportUsageLog`) is a zip built in memory by a small deflate writer
+  (`oxiwg_reports::zip`, on `flate2` and `crc32fast`), newest usage files first, kept under 14 MB to
+  fit an IPC frame; files left out are counted in its README.
+
+### Crash reports
+
+Every build installs `oxiwg_reports::crash::install` first thing in `oxiwg-service` and `oxiwg-tray`: a
+panic hook that writes the message, location, thread and a backtrace to
+`crash-<YYYYMMDD-HHMMSS>-<program>.txt` (newest 20 kept), then runs the default hook. The service's go
+to `<data folder>/crashes` (`Request::CrashReports`, also in the diagnostics report), the tray's to the
+user's config folder. The tray shows the newest one not dismissed yet as a banner; dismissing stores
+its time in the config folder's `crash-seen`. Release binaries are stripped, so their backtraces are
+mostly addresses: the message and location are the useful part.
+
+## Running from source
+
+```sh
+sudo ./target/debug/oxiwg-service run            # in another terminal; Ctrl+C brings the tunnel down
+./target/debug/oxiwg import my-tunnel.conf
+./target/debug/oxiwg connect my-tunnel
+./target/debug/oxiwg-tray
+```
+
+Without the service, for quick tests:
+
+```sh
+cargo run -p oxiwg-service -- check my-tunnel.conf          # validate a .conf
+sudo ./target/debug/oxiwg-service up my-tunnel.conf         # Userspace
+sudo ./target/debug/oxiwg-service up my-tunnel.conf kernel  # Kernel
+sudo ./target/debug/oxiwg-service up my-tunnel.conf tap     # TAP
+```
+
+`up` options:
+
+```
+--kill-switch         block everything that doesn't go through the tunnel
+--dns-protection      DNS only goes to the tunnel's servers (on automatically in full tunnel)
+--allow-if <index>    adapter the kill switch lets through (on Windows, its LUID)
+--no-reconnect        don't reconnect when there's no handshake for 180 s
+```
+
+### Environment variables
+
+| Variable                                    | Effect                                                                                                 |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `OXIWG_LOG`                                 | Log level, e.g. `debug`                                                                                |
+| `OXIWG_SOCKET`                              | Service endpoint (socket path or pipe name)                                                            |
+| `OXIWG_DATA_DIR`                            | Tunnels folder (history and the service log go next to it)                                             |
+| `OXIWG_DLL_DIR`                             | Windows build: folder with `wintun.dll`, `wireguard.dll` and `tap-windows.exe`, instead of downloading |
+| `OXIWG_TUN_OFFLOAD`                         | Linux: `0` turns TUN segmentation offload off                                                          |
+| `OXIWG_DNSLEAK_URL`, `OXIWG_DNSLEAK_DOMAIN` | Point the online DNS leak test at a local stand-in for bash.ws                                         |
+
+## Checks and tests
+
+There is **no automatic CI**: nothing runs on push or on pull requests. Run these locally before every
+push:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo deny check            # licenses, advisories, duplicates and sources
+```
+
+With the usage-log feature too:
+
+```sh
+FEATURES=oxiwg-service/usage-log,oxiwg-tray/usage-log,oxiwg-cli/usage-log
+cargo clippy --workspace --all-targets --features $FEATURES -- -D warnings
+cargo test --workspace --features $FEATURES,oxiwg-reports/usage-log,oxiwg-daemon/usage-log
+```
+
+Tests with a real TUN interface, nftables and the kernel module on Linux (need root, `iproute2` and
+`nftables`):
+
+```sh
+sudo -E cargo test -p oxiwg-platform-linux -- --ignored --test-threads=1
+```
+
+Benchmarks for the engine are in `crates/engine/examples` (`loopback_bench`, `udp_flood`).
+
+Cross-checks without the other OS:
+
+- **Windows:** `cargo clippy --workspace --target x86_64-pc-windows-gnu` (needs `gcc-mingw-w64-x86-64`;
+  use `OXIWG_DLL_DIR` if the DLL download isn't reachable).
+- **macOS:** `ring` needs the Apple SDK, so a full macOS build only works on a Mac (or the manual CI).
+
+A checklist for testing on a real Windows machine, including the TAP engine, is in
+[windows-testing.md](windows-testing.md).
+
+## GitHub workflows
+
+All workflows are **manual only** (`workflow_dispatch`): Actions tab → pick the workflow → _Run
+workflow_ on the branch you want. Only people with write access can start them. Each one starts with
+read-only `GITHUB_TOKEN` permissions, and third-party actions are pinned to a commit SHA, with the
+version in a comment next to it; update both together.
+
+| Workflow                      | File                                            | What it does                                                                                                                                                                                                                                                                                              |
+| ----------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CI                            | [ci.yml](../.github/workflows/ci.yml)           | fmt, clippy and tests on Windows, macOS and Linux                                                                                                                                                                                                                                                         |
+| Release build                 | [release.yml](../.github/workflows/release.yml) | `cargo xtask dist` (or `dist-log` with **usage_log** ticked) for Windows (default) or all platforms, plus the Windows setup program (`--installer`); the packages are run artifacts for 30 days. With **release_tag** (`v` + the `Cargo.toml` version, e.g. `v0.1.0`) it also creates a _draft_ GitHub Release with one zip per platform and the setup program; review it and publish it from the Releases page |
+| Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
+| Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |
+
+## Dependencies and licenses
+
+OxiWG is licensed under MIT OR Apache-2.0. Dependency licenses are checked with
+[cargo-deny](https://github.com/EmbarkStudios/cargo-deny) using [deny.toml](../deny.toml), which only
+allows open, permissive licenses:
+
+```sh
+cargo install cargo-deny --locked
+cargo deny check licenses   # licenses only
+cargo deny check            # also known vulnerabilities, duplicates and sources
+```
+
+If a new dependency brings another license, `cargo deny` fails and names it; add it to `deny.toml` with a
+comment naming the crate that needs it.
+
+### The boringtun fork
+
+The userspace engine uses [boringtun-oxiwg](https://github.com/fsadannn/boringtun-oxiwg), our fork of
+[cloudflare/boringtun](https://github.com/cloudflare/boringtun) with only the protocol core (`noise`) and
+security fixes upstream never merged. Its `FORK.md` lists what was removed and which upstream pull requests
+it carries. The crate is still called `boringtun`, so the code imports it as before. OxiWG pins it by tag
+in the workspace `Cargo.toml`; to upgrade, release a new tag in the fork, change the tag there and run
+`cargo update -p boringtun`. `deny.toml` allows that git source and no other.
+
+**X25519 backend.** curve25519-dalek (X25519 in boringtun and in the key editor) is built with its
+`fiat` backend: field arithmetic generated and formally verified by
+[fiat-crypto](https://github.com/mit-plv/fiat-crypto). It costs about 12% per X25519 operation (≈48 µs
+instead of ≈42 µs on x86-64), a few tens of microseconds per handshake. It is a compiler flag, not a
+Cargo feature: `.cargo/config.toml` sets `--cfg=curve25519_dalek_backend="fiat"` in both `rustflags` and
+`rustdocflags` (doctests and `cargo doc` go through rustdoc). Cargo ignores those whenever `RUSTFLAGS` or
+`RUSTDOCFLAGS` is set, so if you set either, add the flag to it yourself (the CI workflow and `cargo xtask`
+on Windows do for `RUSTFLAGS`); `oxiwg-config` refuses to build without it.
+
+**Padding.** The engine gives each peer's `Tunn` the device MTU (`Tunn::set_mtu`), so outgoing packets
+are padded with zeros to a multiple of 16 bytes, as the WireGuard whitepaper (5.4.6) and the other
+implementations do, which hides their exact length. Padding never goes past the MTU: a packet within 16
+bytes of it is padded up to the MTU and no further. The receiver drops the
+padding using the IP header's length. The device is created with the effective MTU (the tunnel's `MTU`, or
+the platform default), and a different MTU means a new device and a new engine, so the value never goes
+stale while the engine runs.
+
+Known vulnerabilities can also be checked with [OSV-Scanner](https://google.github.io/osv-scanner/):
+
+```sh
+docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:v2.8.0 scan source --config /src/osv-scanner.toml --lockfile /src/Cargo.lock
+```
+
+Or, with the `osv-scanner` binary from its [releases](https://github.com/google/osv-scanner/releases):
+`osv-scanner scan source --config osv-scanner.toml --lockfile Cargo.lock`.
+
+Advisories that were reviewed and don't affect OxiWG are listed in [`osv-scanner.toml`](../osv-scanner.toml), each with
+the reason and what would remove it. Add new ones there only after checking how the crate is used.
+
+## Assets
+
+**Icons.** The sources are the SVGs in [assets/icons](../assets/icons): `oxiwg.svg` (app) and
+`tray-*.svg` (tray states; the `-16` ones drop the wave so "Ox" stays readable at 16 px;
+`tray-template.svg` for the macOS menu bar). After editing one, run `assets/icons/render.sh` (needs
+`rsvg-convert` and ImageMagick) to regenerate the PNGs, `oxiwg.ico` and the raw RGBA files the tray
+embeds.
+
+**Fonts.** The window embeds Inter and JetBrains Mono ([assets/fonts](../assets/fonts)), both under the
+SIL Open Font License 1.1 (license files next to them). They are subsets (Latin, punctuation, arrows
+and a few symbols) made with [assets/fonts/subset.sh](../assets/fonts/subset.sh); other characters fall
+back to the system's fonts.
+
+**Screenshots** for the README live in [docs/images](images).
+
+## Contributing
+
+See [CONTRIBUTING.md](../CONTRIBUTING.md). Security problems go through [SECURITY.md](../SECURITY.md).

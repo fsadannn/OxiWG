@@ -1,0 +1,18 @@
+[package]
+name = "oxiwg-manager"
+description = "Brings tunnels up and down: engine, addresses, routes, pinned server route and DNS, rolling back on failure"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxiwg-config.workspace = true
+oxiwg-platform.workspace = true
+ipnet.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

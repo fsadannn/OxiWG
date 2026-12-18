@@ -1,0 +1,44 @@
+[package]
+name = "oxiwg-service"
+description = "OxiWG service/daemon: brings tunnels up and applies routes, DNS and kill switch"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "oxiwg-service"
+path = "src/main.rs"
+
+[features]
+# Local usage log, verbose mode and zip export (`cargo xtask dist-log`). Off by default.
+usage-log = ["oxiwg-reports/usage-log", "oxiwg-daemon/usage-log", "oxiwg-ipc/usage-log"]
+
+[dependencies]
+oxiwg-config.workspace = true
+oxiwg-daemon.workspace = true
+oxiwg-ipc.workspace = true
+oxiwg-manager.workspace = true
+oxiwg-platform.workspace = true
+oxiwg-reports.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+oxiwg-platform-win.workspace = true
+windows-service = "0.8"
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oxiwg-platform-mac.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oxiwg-platform-linux.workspace = true
+
+[lints]
+workspace = true

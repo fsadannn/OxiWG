@@ -1,0 +1,58 @@
+name: Bug report
+description: Something doesn't work as it should
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! **Never paste a `PrivateKey` or `PresharedKey`.** Security problems go
+        through [Report a vulnerability](https://github.com/fsadannn/OxiWG/security/advisories/new) instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: OxiWG version or commit
+      description: Shown under About in Settings and at the top of the diagnostics report. If you built it yourself, add the commit.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Windows 11 24H2, macOS 15, Ubuntu 24.04…
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      options: [Automatic, Kernel, Userspace, TAP, "Not sure"]
+  - type: checkboxes
+    id: options
+    attributes:
+      label: Options turned on
+      options:
+        - label: Kill switch
+        - label: DNS protection
+        - label: Allow LAN
+        - label: Another VPN client let through
+        - label: Installed as a system service
+  - type: textarea
+    id: diag
+    attributes:
+      label: Diagnostics report
+      description: |
+        Settings → Diagnostics report, or `oxiwg diag report.txt`. It has no keys, but it does include
+        addresses and routes: review it before posting. Attach the file or paste the relevant part.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or crash report
+      render: text

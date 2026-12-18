@@ -1,0 +1,42 @@
+# Known vulnerabilities in the Rust dependencies (Cargo.lock), checked against the OSV
+# database (osv.dev) with the official OSV-Scanner image (pinned version, nothing to build).
+# Manual only: Actions tab → "Vulnerabilities (OSV-Scanner)" → Run workflow.
+name: Vulnerabilities (OSV-Scanner)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  osv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Scan
+        # Accepted advisories (with reasons) live in osv-scanner.toml.
+        # Exits with 1 when something new is found, which fails the run; the report goes to the
+        # run's summary either way.
+        run: |
+          set -o pipefail
+          docker run --rm -v "$PWD:/src:ro" ghcr.io/google/osv-scanner:v2.8.0 \
+            scan source --config /src/osv-scanner.toml --lockfile /src/Cargo.lock --format markdown | tee report.md
+      - name: Report
+        if: always()
+        run: |
+          if [ -s report.md ]; then cat report.md >> "$GITHUB_STEP_SUMMARY"; fi
+      # Public repositories also get the findings in Security → Code scanning (needs no license
+      # there; private repositories without GitHub Advanced Security skip it).
+      - name: SARIF
+        if: always() && !github.event.repository.private
+        run: |
+          docker run --rm -v "$PWD:/src" ghcr.io/google/osv-scanner:v2.8.0 \
+            scan source --config /src/osv-scanner.toml --lockfile /src/Cargo.lock \
+            --format sarif --output-file /src/osv.sarif || true
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        if: always() && !github.event.repository.private && hashFiles('osv.sarif') != ''
+        with:
+          sarif_file: osv.sarif
+          category: osv-scanner

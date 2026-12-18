@@ -1,0 +1,323 @@
+use std::time::{Instant, SystemTime};
+
+use oxiwg_config::TunnelConfig;
+use oxiwg_platform::{
+    Dns, Engine, Firewall, FirewallPolicy, PeerStats, Platform, PlatformError, Result, Route, Routes,
+    TunnelBackend, TunnelStats,
+};
+use tracing::{info, warn};
+
+use crate::{Health, HealthMonitor, HealthPolicy, NetPlan, plan};
+
+/// Tunnel options (the ones from WireGuide's settings).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionOptions {
+    /// Blocks all traffic outside the tunnel.
+    pub kill_switch: bool,
+    /// DNS may only go to the tunnel's servers. Always on in full tunnel.
+    pub dns_protection: bool,
+    /// Adapters the kill switch lets through (e.g. another VPN client's), by index/LUID.
+    pub allowed_interfaces: Vec<u64>,
+    /// Check the handshake and reconnect if the tunnel dies.
+    pub reconnect: bool,
+    /// Reach the local network (private ranges) outside the tunnel; see [`crate::lan`].
+    pub allow_lan: bool,
+}
+
+/// What the DNS leak test needs to know about a tunnel that is up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DnsView {
+    pub interface_index: Option<u64>,
+    /// The tunnel's own addresses; a query sent from one of them goes through the tunnel.
+    pub addresses: Vec<std::net::IpAddr>,
+    /// The `DNS =` servers.
+    pub dns_servers: Vec<std::net::IpAddr>,
+    /// The firewall lets DNS (port 53) reach only the tunnel's servers.
+    pub dns_protected: bool,
+    pub kill_switch: bool,
+    pub allow_lan: bool,
+    /// Adapters the kill switch lets through (and whose DNS keeps working).
+    pub allowed_interfaces: Vec<u64>,
+}
+
+/// A tunnel that is up, with everything applied so it can be undone.
+pub struct TunnelSession {
+    name: String,
+    config: TunnelConfig,
+    options: SessionOptions,
+    backend: Box<dyn TunnelBackend>,
+    routes: Box<dyn Routes>,
+    dns: Box<dyn Dns>,
+    firewall: Box<dyn Firewall>,
+    applied_routes: Vec<Route>,
+    dns_applied: bool,
+    backend_up: bool,
+    /// Interface whose addresses were set, to clear them on teardown.
+    addresses_on: Option<u64>,
+    health: HealthMonitor,
+    /// Bytes counted by engines this session already tore down (reconnects, live settings
+    /// changes), per peer key. A rebuilt engine counts from zero, so [`stats`](Self::stats)
+    /// adds these to keep the session's totals.
+    carried: Vec<PeerStats>,
+}
+
+impl std::fmt::Debug for TunnelSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TunnelSession")
+            .field("name", &self.name)
+            .field("engine", &self.backend.engine())
+            .field("routes", &self.applied_routes.len())
+            .field("firewall", &self.firewall.is_enabled())
+            .finish()
+    }
+}
+
+impl TunnelSession {
+    pub fn up(
+        platform: &dyn Platform,
+        name: &str,
+        config: &TunnelConfig,
+        engine: Engine,
+        options: &SessionOptions,
+    ) -> Result<Self> {
+        let mut session = TunnelSession {
+            name: name.to_owned(),
+            config: config.clone(),
+            options: options.clone(),
+            backend: platform.backend(engine)?,
+            routes: platform.routes(),
+            dns: platform.dns(),
+            firewall: platform.firewall(),
+            applied_routes: Vec::new(),
+            dns_applied: false,
+            backend_up: false,
+            addresses_on: None,
+            health: HealthMonitor::new(HealthPolicy::default(), SystemTime::now()),
+            carried: Vec::new(),
+        };
+        // If anything fails from here on, `Drop` undoes what was applied (firewall included).
+        session.bring_up()?;
+        info!(%name, %engine, routes = session.applied_routes.len(), "tunnel up");
+        Ok(session)
+    }
+
+    /// Engine, firewall, addresses, routes and DNS. The firewall goes before the routes
+    /// so nothing leaks while configuring.
+    fn bring_up(&mut self) -> Result<()> {
+        // The physical route is queried before adding ours.
+        let physical = |s: &Self, ip| s.routes.physical_route_to(ip);
+        self.backend.up(&self.config)?;
+        self.backend_up = true;
+        let index = self
+            .backend
+            .interface_index()
+            .ok_or_else(|| PlatformError::Other("the engine did not report the interface index".into()))?;
+        let link = self.backend.ethernet_link();
+        let mut plan: NetPlan = plan(&self.config, index, link.as_ref(), |ip| physical(self, ip))?;
+        if self.options.allow_lan {
+            plan.routes
+                .extend(crate::lan::bypass_routes(&self.config, |ip| physical(self, ip)));
+        }
+
+        let policy = self.firewall_policy(index, &plan);
+        if policy.is_noop() {
+            if self.firewall.is_enabled() {
+                self.firewall.disable()?;
+            }
+        } else {
+            // Atomically replaces the previous rules.
+            match self.firewall.enable(&policy) {
+                // Automatic DNS protection (full tunnel) must not prevent connecting on a system
+                // that has no firewall yet; if the user asked for it, it is an error.
+                Err(PlatformError::NotImplemented(what))
+                    if !self.options.kill_switch && !self.options.dns_protection =>
+                {
+                    warn!(name = %self.name, "{what} not available on this system; no DNS protection");
+                }
+                r => r?,
+            }
+        }
+
+        self.addresses_on = Some(index);
+        self.routes.set_addresses(index, &plan.addresses)?;
+        for route in plan.pinned.iter().chain(&plan.routes) {
+            self.routes.add(route)?;
+            self.applied_routes.push(route.clone());
+        }
+        if !plan.dns.is_empty() {
+            self.dns.apply(index, &plan.dns)?;
+            self.dns_applied = true;
+        }
+        Ok(())
+    }
+
+    fn firewall_policy(&self, index: u64, plan: &NetPlan) -> FirewallPolicy {
+        let protect_dns =
+            (self.options.dns_protection || self.config.is_full_tunnel()) && !plan.dns.servers.is_empty();
+        FirewallPolicy {
+            kill_switch: self.options.kill_switch,
+            tunnel_interface: index,
+            allowed_interfaces: self.options.allowed_interfaces.clone(),
+            allowed_endpoints: plan.endpoints.clone(),
+            dns_servers: protect_dns.then(|| plan.dns.servers.clone()),
+            allowed_networks: if self.options.allow_lan {
+                crate::lan::allowed_networks()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The tunnel's addresses, DNS servers and protections, for the DNS leak test.
+    pub fn dns_view(&self) -> DnsView {
+        let dns_servers = self.config.interface.dns.servers.clone();
+        DnsView {
+            interface_index: self.backend.interface_index(),
+            addresses: self.config.interface.addresses.iter().map(|a| a.addr()).collect(),
+            dns_protected: self.firewall.is_enabled()
+                && (self.options.dns_protection || self.config.is_full_tunnel())
+                && !dns_servers.is_empty(),
+            dns_servers,
+            kill_switch: self.firewall.is_enabled() && self.options.kill_switch,
+            allow_lan: self.options.allow_lan,
+            allowed_interfaces: self.options.allowed_interfaces.clone(),
+        }
+    }
+
+    pub fn engine(&self) -> Engine {
+        self.backend.engine()
+    }
+
+    /// Traffic and handshakes since the session started, across reconnects.
+    pub fn stats(&self) -> Result<TunnelStats> {
+        let mut stats = self.backend.stats()?;
+        add_carried(&mut stats, &self.carried);
+        Ok(stats)
+    }
+
+    /// Keeps the byte counters of the engine that is about to be torn down.
+    fn carry_counters(&mut self) {
+        // An engine that is not up (a failed rebuild) has nothing new to count.
+        if !self.backend_up {
+            return;
+        }
+        match self.backend.stats() {
+            Ok(stats) => {
+                for p in stats.peers {
+                    match self.carried.iter_mut().find(|c| c.public_key == p.public_key) {
+                        Some(c) => {
+                            c.rx_bytes += p.rx_bytes;
+                            c.tx_bytes += p.tx_bytes;
+                        }
+                        None => self.carried.push(PeerStats {
+                            last_handshake: None,
+                            ..p
+                        }),
+                    }
+                }
+            }
+            Err(e) => warn!(name = %self.name, error = %e, "could not read the counters before rebuilding"),
+        }
+    }
+
+    /// Checks the handshake. If the tunnel is dead and reconnect is enabled, it
+    /// reconnects. Call every ~30 s.
+    pub fn check_health(&mut self) -> Result<Health> {
+        let stats = self.backend.stats()?;
+        let health = self.health.check(SystemTime::now(), Instant::now(), &stats);
+        if let Health::Stale { age } = health
+            && self.options.reconnect
+        {
+            warn!(name = %self.name, age_secs = age.as_secs(), "no handshake; reconnecting");
+            self.reconnect()?;
+        }
+        Ok(health)
+    }
+
+    /// Signals that the machine just woke up.
+    pub fn note_wake(&mut self) {
+        self.health.note_wake(SystemTime::now());
+    }
+
+    /// Rebuilds engine, routes and DNS without removing the firewall, so the kill switch
+    /// lets nothing out during the reconnect (endpoints stay allowed).
+    pub fn reconnect(&mut self) -> Result<()> {
+        self.carry_counters();
+        self.teardown(false)?;
+        self.bring_up()?;
+        self.health.reset(SystemTime::now());
+        info!(name = %self.name, "tunnel reconnected");
+        Ok(())
+    }
+
+    /// Applies new options to the tunnel that is up. Only `reconnect` changed: nothing to
+    /// rebuild. Anything else (kill switch, DNS protection, allowed adapters, LAN access):
+    /// the tunnel is rebuilt like [`reconnect`](Self::reconnect), the firewall rules swapped
+    /// atomically, so nothing leaks meanwhile. Returns whether it was rebuilt.
+    pub fn update_options(&mut self, options: &SessionOptions) -> Result<bool> {
+        let rebuild = SessionOptions {
+            reconnect: options.reconnect,
+            ..self.options.clone()
+        } != *options;
+        self.options = options.clone();
+        if rebuild {
+            self.reconnect()?;
+        }
+        Ok(rebuild)
+    }
+
+    /// Takes the tunnel down. Tries every step even if some fail and returns the first error.
+    pub fn down(mut self) -> Result<()> {
+        self.teardown(true)
+    }
+
+    fn teardown(&mut self, firewall: bool) -> Result<()> {
+        let mut first_err = None;
+        let mut note = |r: Result<()>, what: &str| {
+            if let Err(e) = r {
+                warn!(name = %self.name, error = %e, "failed to undo {what}");
+                first_err.get_or_insert(e);
+            }
+        };
+        if std::mem::take(&mut self.dns_applied) {
+            note(self.dns.restore(), "DNS");
+        }
+        for route in std::mem::take(&mut self.applied_routes).iter().rev() {
+            note(self.routes.remove(route), "a route");
+        }
+        if let Some(index) = self.addresses_on.take() {
+            note(self.routes.clear_addresses(index), "the addresses");
+        }
+        if std::mem::take(&mut self.backend_up) {
+            note(self.backend.down(), "the engine");
+        }
+        if firewall && self.firewall.is_enabled() {
+            note(self.firewall.disable(), "the firewall");
+        }
+        first_err.map_or(Ok(()), Err)
+    }
+}
+
+/// Adds the counters of torn-down engines to `stats`; a peer that is no longer reported
+/// keeps its bytes as its own entry.
+fn add_carried(stats: &mut TunnelStats, carried: &[PeerStats]) {
+    for c in carried {
+        match stats.peers.iter_mut().find(|p| p.public_key == c.public_key) {
+            Some(p) => {
+                p.rx_bytes += c.rx_bytes;
+                p.tx_bytes += c.tx_bytes;
+            }
+            None => stats.peers.push(c.clone()),
+        }
+    }
+}
+
+impl Drop for TunnelSession {
+    fn drop(&mut self) {
+        let _ = self.teardown(true);
+    }
+}

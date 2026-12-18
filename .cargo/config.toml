@@ -1,0 +1,13 @@
+# curve25519-dalek (X25519 in boringtun and the key editor) uses its `fiat` backend: field
+# arithmetic generated and formally verified by fiat-crypto, about 12% slower per X25519 than the
+# default, a few tens of microseconds per handshake. Cargo ignores these flags when RUSTFLAGS is
+# set (CI, `cargo xtask` on Windows): those add the flag themselves, and oxiwg-config refuses to
+# build without it.
+# rustdoc (doctests, `cargo doc`) has its own flags, so it gets the same cfg.
+[build]
+rustflags = ['--cfg=curve25519_dalek_backend="fiat"']
+rustdocflags = ['--cfg=curve25519_dalek_backend="fiat"']
+
+[alias]
+# `cargo xtask <command>`: repository tasks written in Rust (see xtask/src/main.rs).
+xtask = "run --quiet --package xtask --"

@@ -1,0 +1,25 @@
+[package]
+name = "oxiwg-cli"
+description = "`oxiwg` command: manages tunnels through the OxiWG service, without privileges"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "oxiwg"
+path = "src/main.rs"
+
+[features]
+# Usage log commands (`cargo xtask dist-log`). Off by default.
+usage-log = ["oxiwg-ipc/usage-log"]
+
+[dependencies]
+oxiwg-dnsleak.workspace = true
+oxiwg-ipc.workspace = true
+oxiwg-platform.workspace = true
+
+[lints]
+workspace = true

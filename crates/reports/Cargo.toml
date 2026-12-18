@@ -1,0 +1,32 @@
+[package]
+name = "oxiwg-reports"
+description = "Local crash reports (every build) and the optional local usage log (`usage-log` feature). Nothing leaves the machine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Local usage log, verbose mode and zip export: only in the usage-log build
+# (`cargo xtask dist-log`). Normal builds contain none of it.
+usage-log = [
+    "oxiwg-ipc/usage-log",
+    "dep:crc32fast",
+    "dep:flate2",
+    "dep:serde_json",
+    "dep:tracing",
+    "dep:tracing-subscriber",
+]
+
+[dependencies]
+oxiwg-ipc.workspace = true
+crc32fast = { version = "1.5", optional = true }
+flate2 = { version = "1.1", optional = true }
+serde_json = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+[lints]
+workspace = true

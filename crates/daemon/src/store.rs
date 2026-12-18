@@ -1,0 +1,174 @@
+//! Stored tunnels: `<name>.conf` (protected, see `secret.rs`) plus `<name>.json` with its settings.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use oxiwg_config::{ParseError, TunnelConfig};
+use oxiwg_ipc::TunnelSettings;
+use thiserror::Error;
+
+use crate::secret::{CONF_EXT, protect, unprotect};
+
+#[derive(Debug, Error)]
+pub enum StoreError {
+    #[error("invalid tunnel name `{0}`: use 1-15 letters, digits or `_=+.-`")]
+    InvalidName(String),
+    #[error("no tunnel named `{0}`")]
+    NotFound(String),
+    #[error("invalid configuration: {0}")]
+    Config(#[from] ParseError),
+    #[error("invalid settings for `{0}`: {1}")]
+    Settings(String, serde_json::Error),
+    #[error(transparent)]
+    Io(#[from] io::Error),
+}
+
+type Result<T> = std::result::Result<T, StoreError>;
+
+/// Same rule as `wg-quick` interface names, so a name can later become an interface name.
+pub fn validate_name(name: &str) -> Result<()> {
+    let ok = (1..=15).contains(&name.len())
+        && !name.starts_with('.')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_=+.-".contains(c));
+    if ok {
+        Ok(())
+    } else {
+        Err(StoreError::InvalidName(name.into()))
+    }
+}
+
+#[derive(Debug)]
+pub struct Store {
+    dir: PathBuf,
+}
+
+impl Store {
+    /// Default directory, overridable with `OXIWG_DATA_DIR`.
+    pub fn default_dir() -> PathBuf {
+        if let Some(d) = std::env::var_os("OXIWG_DATA_DIR") {
+            return d.into();
+        }
+        if cfg!(windows) {
+            let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+            PathBuf::from(base).join("OxiWG").join("tunnels")
+        } else if cfg!(target_os = "macos") {
+            "/Library/Application Support/OxiWG/tunnels".into()
+        } else {
+            "/etc/oxiwg/tunnels".into()
+        }
+    }
+
+    pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(Store { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn conf_path(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.{CONF_EXT}"))
+    }
+
+    fn settings_path(&self, name: &str) -> PathBuf {
+        self.dir.join(format!("{name}.json"))
+    }
+
+    /// Stored tunnel names, sorted.
+    pub fn names(&self) -> Result<Vec<String>> {
+        let suffix = format!(".{CONF_EXT}");
+        let mut names: Vec<String> = fs::read_dir(&self.dir)?
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .filter_map(|f| f.strip_suffix(&suffix).map(str::to_owned))
+            .filter(|n| validate_name(n).is_ok())
+            .collect();
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn exists(&self, name: &str) -> bool {
+        validate_name(name).is_ok() && self.conf_path(name).exists()
+    }
+
+    fn check(&self, name: &str) -> Result<()> {
+        validate_name(name)?;
+        if self.conf_path(name).exists() {
+            Ok(())
+        } else {
+            Err(StoreError::NotFound(name.into()))
+        }
+    }
+
+    /// Validates and stores a `.conf`, replacing one with the same name. Its settings are kept.
+    pub fn import(&self, name: &str, conf: &str) -> Result<()> {
+        validate_name(name)?;
+        conf.parse::<TunnelConfig>()?;
+        write_private(&self.conf_path(name), &protect(conf.as_bytes())?)?;
+        Ok(())
+    }
+
+    /// The `.conf` as stored, keys included (for the editor).
+    pub fn conf_text(&self, name: &str) -> Result<String> {
+        self.check(name)?;
+        let bytes = unprotect(&fs::read(self.conf_path(name))?)?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    pub fn config(&self, name: &str) -> Result<TunnelConfig> {
+        self.check(name)?;
+        let bytes = unprotect(&fs::read(self.conf_path(name))?)?;
+        Ok(String::from_utf8_lossy(&bytes).parse()?)
+    }
+
+    /// Settings of a tunnel; the defaults if it has none yet.
+    pub fn settings(&self, name: &str) -> Result<TunnelSettings> {
+        self.check(name)?;
+        match fs::read(self.settings_path(name)) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| StoreError::Settings(name.into(), e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(TunnelSettings::default()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn set_settings(&self, name: &str, settings: &TunnelSettings) -> Result<()> {
+        self.check(name)?;
+        let json = serde_json::to_vec_pretty(settings).map_err(|e| StoreError::Settings(name.into(), e))?;
+        write_private(&self.settings_path(name), &json)?;
+        Ok(())
+    }
+
+    pub fn remove(&self, name: &str) -> Result<()> {
+        self.check(name)?;
+        fs::remove_file(self.conf_path(name))?;
+        match fs::remove_file(self.settings_path(name)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Writes to a temp file and renames it, so a crash never leaves a half-written file.
+fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    io::Write::write_all(&mut opts.open(&tmp)?, data)?;
+    fs::rename(&tmp, path)
+}

@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>OxiWG</title>
+  <defs>
+    <!-- One uniform copper over the whole shield, slightly lighter at the top. -->
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#9a4424"/>
+      <stop offset="1" stop-color="#5f2410"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffd6bf"/>
+      <stop offset="1" stop-color="#e59a74"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe3d3"/>
+      <stop offset="1" stop-color="#f4b496"/>
+    </linearGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="14" stdDeviation="14" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <!-- Embossed look: dark shadow below, faint light edge above. -->
+    <filter id="emboss" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="5" stdDeviation="3" flood-color="#2a0c03" flood-opacity="0.7" result="s"/>
+      <feDropShadow dx="0" dy="-1.5" stdDeviation="0.5" flood-color="#fff" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <g filter="url(#shadow)">
+    <path id="shield" d="M256 52 L420 96 L420 250 C420 356 348 422 256 462 C164 422 92 356 92 250 L92 96 Z"
+          fill="url(#body)"/>
+    <!-- Thin light border, like the sketch. -->
+    <path d="M256 52 L420 96 L420 250 C420 356 348 422 256 462 C164 422 92 356 92 250 L92 96 Z"
+          fill="none" stroke="url(#rim)" stroke-width="6" stroke-linejoin="round"/>
+    <!-- Inner bevel line. -->
+    <path d="M256 74 L400 113 L400 250 C400 343 338 401 256 438 C174 401 112 343 112 250 L112 113 Z"
+          fill="none" stroke="#000" stroke-opacity="0.22" stroke-width="5" stroke-linejoin="round"/>
+    <path d="M256 70 L403 110 L403 250 C403 345 340 404 256 442 C172 404 109 345 109 250 L109 110 Z"
+          fill="none" stroke="#fff" stroke-opacity="0.10" stroke-width="2" stroke-linejoin="round"/>
+  </g>
+  <!-- "Ox" drawn as shapes, so it doesn't depend on installed fonts. -->
+  <g filter="url(#emboss)" fill="none" stroke="url(#glyph)" stroke-width="22" stroke-linecap="round">
+    <ellipse cx="204" cy="236" rx="56" ry="66"/>
+    <path d="M298 214 L362 288 M362 214 L298 288"/>
+  </g>
+  <!-- Wave inside the shield, below the text, with its own shadow for depth. -->
+  <path d="M168 352 C204 322 236 322 262 340 C288 358 318 360 346 334"
+        fill="none" stroke="#2a0c03" stroke-opacity="0.55" stroke-width="8" stroke-linecap="round"
+        transform="translate(0 4)"/>
+  <path d="M168 352 C204 322 236 322 262 340 C288 358 318 360 346 334"
+        fill="none" stroke="#b9b3ae" stroke-width="7" stroke-linecap="round"/>
+</svg>

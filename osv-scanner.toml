@@ -1,0 +1,31 @@
+# Advisories reviewed and accepted for OxiWG, read by the OSV-Scanner workflow
+# (.github/workflows/osv.yml). Each entry says why it doesn't affect us and what
+# would remove it. Re-check them when the dependency named in "reason" updates.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0253"
+reason = "lru 0.16 (via iced_wgpu -> cryoglyph 0.1): the unsound path is LruCache::pop() with a key whose Drop panics plus catch_unwind. cryoglyph only calls pop_lru(), and its key (cosmic-text CacheKey) is Copy with no Drop. Goes away when iced ships a cryoglyph on lru >= 0.18.2."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste is unmaintained (no known vulnerability); a build-time proc macro pulled in by the iced/wgpu stack. Goes away when upstream drops it."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0206"
+reason = "rustybuzz is unmaintained (no known vulnerability); used by cosmic-text for text shaping in iced. Goes away when iced/cosmic-text move off it."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser is unmaintained (no known vulnerability); only parses the fonts we bundle and system fonts, via cosmic-text/iced. Goes away when iced/cosmic-text move off it."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names is unmaintained because it was merged into zbus 6 (no known vulnerability); comes from zbus 5 via ksni (Linux tray) and rfd. Goes away when those move to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant is unmaintained because it was merged into zbus 6 (no known vulnerability); comes from zbus 5 via ksni (Linux tray) and rfd. Goes away when those move to zbus 6."
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive is unmaintained because it was merged into zbus 6 (no known vulnerability); comes from zbus 5 via ksni (Linux tray) and rfd. Goes away when those move to zbus 6."

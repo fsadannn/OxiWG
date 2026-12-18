@@ -1,0 +1,17 @@
+[package]
+name = "oxiwg-l2"
+description = "OxiWG Ethernet layer for the TAP engine: framing, ARP and Neighbor Discovery for a virtual gateway"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxiwg-platform.workspace = true
+ipnet.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

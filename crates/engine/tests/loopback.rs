@@ -1,0 +1,283 @@
+//! Two engines on the same machine, connected over UDP on 127.0.0.1, with in-memory devices.
+
+use std::net::Ipv4Addr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use boringtun::x25519::{PublicKey, StaticSecret};
+use oxiwg_config::TunnelConfig;
+use oxiwg_engine::{EngineOptions, UserspaceEngine};
+use oxiwg_platform::{Device, Result};
+
+/// Test device: what the engine writes comes out of `out`; what is pushed into `inject` is read by the engine.
+struct MemDevice {
+    rx: Mutex<Receiver<Vec<u8>>>,
+    out: Mutex<Sender<Vec<u8>>>,
+}
+
+impl Device for MemDevice {
+    fn read_packet(&self, buf: &mut [u8]) -> Result<usize> {
+        match self.rx.lock().unwrap().recv_timeout(Duration::from_millis(100)) {
+            Ok(p) => {
+                buf[..p.len()].copy_from_slice(&p);
+                Ok(p.len())
+            }
+            Err(_) => Ok(0),
+        }
+    }
+    fn write_packet(&self, packet: &[u8]) -> Result<()> {
+        let _ = self.out.lock().unwrap().send(packet.to_vec());
+        Ok(())
+    }
+    fn mtu(&self) -> u16 {
+        1420
+    }
+}
+
+fn mem_device() -> (Arc<MemDevice>, Sender<Vec<u8>>, Receiver<Vec<u8>>) {
+    let (inject, rx) = channel();
+    let (out, written) = channel();
+    (
+        Arc::new(MemDevice {
+            rx: Mutex::new(rx),
+            out: Mutex::new(out),
+        }),
+        inject,
+        written,
+    )
+}
+
+fn keypair(seed: u8) -> (String, String) {
+    let secret = StaticSecret::from([seed; 32]);
+    let public = PublicKey::from(&secret);
+    (
+        STANDARD.encode(secret.to_bytes()),
+        STANDARD.encode(public.as_bytes()),
+    )
+}
+
+/// Minimal IPv4 packet (20-byte header + data). WireGuard doesn't check the checksum.
+fn ipv4(src: Ipv4Addr, dst: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
+    let total = (20 + payload.len()) as u16;
+    let mut p = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, 17, 0, 0];
+    p[2..4].copy_from_slice(&total.to_be_bytes());
+    p.extend_from_slice(&src.octets());
+    p.extend_from_slice(&dst.octets());
+    p.extend_from_slice(payload);
+    p
+}
+
+fn local() -> EngineOptions {
+    EngineOptions {
+        bind_ip: Some("127.0.0.1".parse().unwrap()),
+    }
+}
+
+#[test]
+fn packets_cross_the_tunnel_both_ways() {
+    let (a_priv, a_pub) = keypair(1);
+    let (b_priv, b_pub) = keypair(2);
+
+    // B acts as the "server": it doesn't know A's endpoint and learns it from the handshake.
+    let b_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {b_priv}\nAddress = 10.0.0.1/24\n\
+         [Peer]\nPublicKey = {a_pub}\nAllowedIPs = 10.0.0.2/32\n"
+    )
+    .parse()
+    .unwrap();
+    let (b_dev, b_inject, b_written) = mem_device();
+    let b = UserspaceEngine::start(&b_conf, b_dev, local()).unwrap();
+    let b_port = b.local_addr().unwrap().port();
+
+    let a_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {a_priv}\nAddress = 10.0.0.2/24\n\
+         [Peer]\nPublicKey = {b_pub}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:{b_port}\n"
+    )
+    .parse()
+    .unwrap();
+    let (a_dev, a_inject, a_written) = mem_device();
+    let a = UserspaceEngine::start(&a_conf, a_dev, local()).unwrap();
+
+    let a_ip = Ipv4Addr::new(10, 0, 0, 2);
+    let b_ip = Ipv4Addr::new(10, 0, 0, 1);
+    let timeout = Duration::from_secs(5);
+
+    // A → B (the first packet waits in the queue until the handshake completes).
+    let ping = ipv4(a_ip, b_ip, b"hello from A");
+    a_inject.send(ping.clone()).unwrap();
+    assert_eq!(b_written.recv_timeout(timeout).expect("B received nothing"), ping);
+
+    // B → A over the established session.
+    let pong = ipv4(b_ip, a_ip, b"hello from B");
+    b_inject.send(pong.clone()).unwrap();
+    assert_eq!(a_written.recv_timeout(timeout).expect("A received nothing"), pong);
+
+    // A forged data message (valid-looking header, garbage body) from another address must
+    // not move B's endpoint for A: B keeps answering A, and the forger gets nothing.
+    let forger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    forger.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let mut forged = vec![4u8, 0, 0, 0, 1, 0, 0, 0];
+    forged.extend_from_slice(&[0u8; 8 + 16 + 32]);
+    forger.send_to(&forged, ("127.0.0.1", b_port)).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let pong2 = ipv4(b_ip, a_ip, b"still to A");
+    b_inject.send(pong2.clone()).unwrap();
+    assert_eq!(
+        a_written
+            .recv_timeout(timeout)
+            .expect("B's endpoint for A was hijacked"),
+        pong2
+    );
+    assert!(
+        forger.recv_from(&mut [0u8; 256]).is_err(),
+        "the forger received traffic"
+    );
+
+    // B drops a source that isn't in A's AllowedIPs.
+    a_inject
+        .send(ipv4(Ipv4Addr::new(192, 168, 1, 1), b_ip, b"spoof"))
+        .unwrap();
+    assert!(b_written.recv_timeout(Duration::from_millis(500)).is_err());
+
+    let stats = a.stats();
+    assert!(stats.last_handshake().is_some());
+    assert!(stats.peers[0].tx_bytes > 0 && stats.peers[0].rx_bytes > 0);
+
+    a.stop();
+    b.stop();
+}
+
+#[test]
+fn wrong_key_never_delivers() {
+    let (a_priv, _) = keypair(3);
+    let (b_priv, b_pub) = keypair(4);
+    let (_, other_pub) = keypair(5);
+
+    // B only accepts "other", not A.
+    let b_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {b_priv}\n[Peer]\nPublicKey = {other_pub}\nAllowedIPs = 10.0.0.2/32\n"
+    )
+    .parse()
+    .unwrap();
+    let (b_dev, _b_inject, b_written) = mem_device();
+    let b = UserspaceEngine::start(&b_conf, b_dev, local()).unwrap();
+    let port = b.local_addr().unwrap().port();
+
+    let a_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {a_priv}\n[Peer]\nPublicKey = {b_pub}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:{port}\n"
+    )
+    .parse()
+    .unwrap();
+    let (a_dev, a_inject, _) = mem_device();
+    let _a = UserspaceEngine::start(&a_conf, a_dev, local()).unwrap();
+
+    a_inject
+        .send(ipv4(Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1), b"x"))
+        .unwrap();
+    assert!(b_written.recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+/// Data messages are padded to a multiple of 16 bytes without going over the device MTU, and
+/// the receiver gets the original packets back. A relay between the two engines measures
+/// what goes over the wire.
+#[test]
+fn data_is_padded_within_the_mtu() {
+    use std::net::{SocketAddr, UdpSocket};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const MTU: usize = 1420;
+    const DATA_HEADER: usize = 16;
+    const TAG: usize = 16;
+
+    let (a_priv, a_pub) = keypair(6);
+    let (b_priv, b_pub) = keypair(7);
+
+    let b_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {b_priv}\n[Peer]\nPublicKey = {a_pub}\nAllowedIPs = 10.0.0.2/32\n"
+    )
+    .parse()
+    .unwrap();
+    let (b_dev, _b_inject, b_written) = mem_device();
+    let b = UserspaceEngine::start(&b_conf, b_dev, local()).unwrap();
+    let b_addr = b.local_addr().unwrap();
+
+    // Relay: whatever comes from B goes to the last other sender (A), the rest goes to B.
+    let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+    relay.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let relay_port = relay.local_addr().unwrap().port();
+    let (sizes_tx, sizes) = channel::<usize>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let relay_thread = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 65536];
+            let mut a_addr: Option<SocketAddr> = None;
+            while !stop.load(Ordering::Relaxed) {
+                let Ok((n, from)) = relay.recv_from(&mut buf) else {
+                    continue;
+                };
+                if from == b_addr {
+                    if let Some(a) = a_addr {
+                        let _ = relay.send_to(&buf[..n], a);
+                    }
+                } else {
+                    a_addr = Some(from);
+                    if buf[0] == 4 {
+                        let _ = sizes_tx.send(n);
+                    }
+                    let _ = relay.send_to(&buf[..n], b_addr);
+                }
+            }
+        })
+    };
+
+    let a_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {a_priv}\n[Peer]\nPublicKey = {b_pub}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:{relay_port}\n"
+    )
+    .parse()
+    .unwrap();
+    let (a_dev, a_inject, _a_written) = mem_device();
+    let a = UserspaceEngine::start(&a_conf, a_dev, local()).unwrap();
+
+    let a_ip = Ipv4Addr::new(10, 0, 0, 2);
+    let b_ip = Ipv4Addr::new(10, 0, 0, 1);
+    let timeout = Duration::from_secs(5);
+    // (IP packet length, expected padded length)
+    let cases = [
+        (21, 32),
+        (32, 32),
+        (33, 48),
+        (1400, 1408),
+        (1410, MTU),
+        (1415, MTU),
+        (MTU, MTU),
+    ];
+    for (len, padded) in cases {
+        let packet = ipv4(a_ip, b_ip, &vec![0xab; len - 20]);
+        a_inject.send(packet.clone()).unwrap();
+        assert_eq!(
+            b_written.recv_timeout(timeout).expect("B received nothing"),
+            packet,
+            "packet of {len} bytes"
+        );
+        // Skip keepalives (empty data messages) that may come in between.
+        let wire = loop {
+            let n = sizes.recv_timeout(timeout).expect("no data message seen");
+            if n > DATA_HEADER + TAG {
+                break n;
+            }
+        };
+        assert_eq!(wire - DATA_HEADER - TAG, padded, "packet of {len} bytes");
+        // A multiple of 16, or the MTU itself when the next multiple would go over it.
+        assert!(padded <= MTU && (padded % 16 == 0 || padded == MTU));
+    }
+
+    a.stop();
+    b.stop();
+    stop.store(true, Ordering::Relaxed);
+    relay_thread.join().unwrap();
+}

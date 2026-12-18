@@ -1,0 +1,30 @@
+[package]
+name = "oxiwg-daemon"
+description = "OxiWG service logic: stored tunnels, the active session, health checks and IPC request handling"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# Usage events and per-minute summaries (`cargo xtask dist-log`). Off by default.
+usage-log = ["oxiwg-reports/usage-log", "oxiwg-ipc/usage-log"]
+
+[dependencies]
+ipnet.workspace = true
+oxiwg-config.workspace = true
+oxiwg-ipc.workspace = true
+oxiwg-manager.workspace = true
+oxiwg-platform.workspace = true
+oxiwg-reports.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true

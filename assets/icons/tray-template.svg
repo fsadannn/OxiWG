@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>OxiWG macOS menu bar template (black + alpha; macOS tints it)</title>
+  <mask id="cut">
+    <rect width="512" height="512" fill="#fff"/>
+    <g fill="none" stroke="#000" stroke-width="42" stroke-linecap="round">
+    <ellipse cx="196" cy="214" rx="62" ry="76"/>
+    <path d="M300 176 L392 268 M392 176 L300 268"/>
+    </g>
+    <g stroke="#000"><path d="M150 362 C196 322 232 322 258 344 C284 366 320 368 362 330" fill="none" stroke-width="34" stroke-linecap="round"/></g>
+  </mask>
+  <path d="M256 40 L440 88 L440 250 C440 364 362 434 256 476 C150 434 72 364 72 250 L72 88 Z" fill="#000" mask="url(#cut)"/>
+</svg>

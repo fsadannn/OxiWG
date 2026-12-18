@@ -1,0 +1,30 @@
+[package]
+name = "oxiwg-platform-win"
+description = "Windows: WireGuardNT, Wintun, WFP, IP Helper and Windows service."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[dependencies]
+oxiwg-platform.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+oxiwg-config.workspace = true
+oxiwg-engine.workspace = true
+oxiwg-l2.workspace = true
+ipnet.workspace = true
+tracing.workspace = true
+wintun.workspace = true
+wireguard-nt.workspace = true
+sha2.workspace = true
+windows-sys.workspace = true
+
+[build-dependencies]
+sha2.workspace = true
+
+[lints]
+workspace = true

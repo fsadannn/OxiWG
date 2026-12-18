@@ -1,0 +1,2 @@
+// Windows resources of oxiwg-tray.exe: the app icon shown by Explorer and the taskbar.
+1 ICON "../../assets/icons/oxiwg.ico"

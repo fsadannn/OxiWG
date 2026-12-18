@@ -1,0 +1,49 @@
+[package]
+name = "oxiwg-tray"
+description = "OxiWG tray/menu bar app, unprivileged. Talks to the service over IPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "oxiwg-tray"
+path = "src/main.rs"
+
+[features]
+# Usage log card in Settings (`cargo xtask dist-log`). Off by default.
+usage-log = ["oxiwg-ipc/usage-log"]
+
+[dependencies]
+oxiwg-config.workspace = true
+oxiwg-dnsleak.workspace = true
+oxiwg-ipc.workspace = true
+oxiwg-platform.workspace = true
+oxiwg-reports.workspace = true
+rfd = "0.18"
+iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "thread-pool", "crisp", "x11", "wayland", "canvas", "svg", "smol", "advanced"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = "0.28"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+# Validates the WGSL shader in tests; same version as iced's wgpu uses.
+naga = { version = "27", features = ["wgsl-in"] }
+
+[build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,22 @@
+[package]
+name = "oxiwg-platform-mac"
+description = "macOS: utun, pf, routing socket, SystemConfiguration and launchd."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+oxiwg-platform.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+oxiwg-config.workspace = true
+oxiwg-engine.workspace = true
+ipnet.workspace = true
+libc.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

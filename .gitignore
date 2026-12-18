@@ -1,0 +1,4 @@
+/target
+*.conf
+!crates/config/tests/data/*.conf
+/dist
