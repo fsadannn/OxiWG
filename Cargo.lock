@@ -3117,7 +3117,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxiwg-dnsleak",
  "oxiwg-ipc",
@@ -3126,7 +3126,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
@@ -3138,7 +3138,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "oxiwg-config",
@@ -3154,7 +3154,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-dnsleak"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "oxiwg-ipc",
  "rustls",
@@ -3166,7 +3166,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "boringtun",
@@ -3180,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-ipc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "oxiwg-platform",
@@ -3194,7 +3194,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-l2"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "oxiwg-platform",
@@ -3203,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-manager"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "oxiwg-config",
@@ -3213,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "libc",
@@ -3224,7 +3224,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-platform-linux"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.23.1",
  "boringtun",
@@ -3243,7 +3243,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-platform-mac"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "libc",
@@ -3255,7 +3255,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-platform-win"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ipnet",
  "oxiwg-config",
@@ -3271,7 +3271,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-reports"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crc32fast",
  "flate2",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "oxiwg-config",
@@ -3303,7 +3303,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-tray"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "embed-resource",
  "iced",
@@ -5757,7 +5757,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "yazi"
