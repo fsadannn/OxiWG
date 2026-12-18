@@ -3,43 +3,49 @@ resolver = "3"
 members = ["crates/*", "xtask"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
-license = "MIT OR Apache-2.0"
 repository = "https://github.com/fsadannn/OxiWG"
+license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
 # Internal crates
 oxiwg-config = { path = "crates/config" }
-oxiwg-platform = { path = "crates/platform" }
-oxiwg-ipc = { path = "crates/ipc" }
-oxiwg-engine = { path = "crates/engine" }
-oxiwg-l2 = { path = "crates/l2" }
-oxiwg-manager = { path = "crates/manager" }
 oxiwg-daemon = { path = "crates/daemon" }
 oxiwg-dnsleak = { path = "crates/dnsleak" }
-oxiwg-reports = { path = "crates/reports" }
-oxiwg-platform-win = { path = "crates/platform-win" }
-oxiwg-platform-mac = { path = "crates/platform-mac" }
+oxiwg-engine = { path = "crates/engine" }
+oxiwg-ipc = { path = "crates/ipc" }
+oxiwg-l2 = { path = "crates/l2" }
+oxiwg-manager = { path = "crates/manager" }
+oxiwg-platform = { path = "crates/platform" }
 oxiwg-platform-linux = { path = "crates/platform-linux" }
+oxiwg-platform-mac = { path = "crates/platform-mac" }
+oxiwg-platform-win = { path = "crates/platform-win" }
+oxiwg-reports = { path = "crates/reports" }
 
 # External
 base64 = "0.23"
 # Our fork of cloudflare/boringtun: the protocol core only, plus security fixes. Upgrade by
 # moving the tag; see "The boringtun fork" in docs/DEVELOPMENT.md.
 boringtun = { git = "https://github.com/fsadannn/boringtun-oxiwg", tag = "v0.8.0-oxiwg.3" }
+ipnet = { version = "2.12", features = ["serde"] }
 libc = "0.2"
-wintun = "0.5.1"
-wireguard-uapi = "3.0.1"
-wireguard-nt = "0.5.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sha2 = "0.11"
-windows-sys = { version = "0.61", features = [
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+windows-sys = {
+  version = "0.61",
+  features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
@@ -49,61 +55,68 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_Rpc",
-    "Win32_Networking_WinSock",
     "Win32_System_Threading",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
-] }
-ipnet = { version = "2.12", features = ["serde"] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-thiserror = "2"
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+  ]
+}
+wintun = "0.5.1"
+wireguard-nt = "0.5.0"
+wireguard-uapi = "3.0.1"
 zeroize = { version = "1.9", features = ["derive"] }
-
-[workspace.lints.rust]
-unsafe_code = "deny"
-# Set in .cargo/config.toml: build curve25519-dalek with its formally verified `fiat` backend.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("fiat"))'] }
-missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 
-[profile.release]
-# Smaller binaries for the release builds (.github/workflows/release.yml).
-lto = "fat"
-codegen-units = 1
-strip = true
+[workspace.lints.rust]
+missing_debug_implementations = "warn"
+# Set in .cargo/config.toml: build curve25519-dalek with its formally verified `fiat` backend.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(curve25519_dalek_backend, values("fiat"))'] }
+unsafe_code = "deny"
 
 # Development builds keep only line tables: backtraces still show file and line, and
 # target/debug is much smaller than with full debug info.
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.release]
+strip = true
+# Smaller binaries for the release builds (.github/workflows/release.yml).
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package.image-webp]
+opt-level = "s"
+
 # The tray's heaviest dependencies are not on any hot path (shader compiler, GPU setup, D-Bus,
 # SVG and image parsing), so they are built for size. Text shaping and tiny-skia (software
 # rendering) keep full optimization.
 [profile.release.package.naga]
 opt-level = "s"
-[profile.release.package.wgpu-core]
+
+[profile.release.package.png]
 opt-level = "s"
-[profile.release.package.wgpu-hal]
-opt-level = "s"
-[profile.release.package.wgpu]
-opt-level = "s"
-[profile.release.package.zbus]
-opt-level = "s"
-[profile.release.package.usvg]
-opt-level = "s"
+
 [profile.release.package.resvg]
 opt-level = "s"
+
+[profile.release.package.usvg]
+opt-level = "s"
+
+[profile.release.package.wgpu]
+opt-level = "s"
+
+[profile.release.package.wgpu-core]
+opt-level = "s"
+
+[profile.release.package.wgpu-hal]
+opt-level = "s"
+
 [profile.release.package.winit]
 opt-level = "s"
+
+[profile.release.package.zbus]
+opt-level = "s"
+
 [profile.release.package.zune-jpeg]
-opt-level = "s"
-[profile.release.package.image-webp]
-opt-level = "s"
-[profile.release.package.png]
 opt-level = "s"
