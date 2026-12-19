@@ -409,7 +409,7 @@ pub fn scrub(text: &str) -> String {
         |t| {
             t.parse::<Ipv4Addr>()
                 .ok()
-                .filter(|ip| is_public(IpAddr::V4(*ip)))
+                .filter(|ip| is_public(IpAddr::V4(*ip)) && !is_netmask(*ip))
                 .map(|ip| {
                     let o = ip.octets();
                     format!("{}.{}.x.x", o[0], o[1])
@@ -436,19 +436,63 @@ pub fn scrub(text: &str) -> String {
         &text,
         |c| c.is_ascii_hexdigit() || c == '-' || c == ':',
         |t| {
-            // A MAC address: the maker's part (first half) stays, the device's part goes.
             let sep = if t.contains('-') { '-' } else { ':' };
             let parts: Vec<&str> = t.split(sep).collect();
-            (parts.len() == 6 && parts.iter().all(|p| p.len() == 2)).then(|| {
-                format!(
+            if !parts.iter().all(|p| p.len() == 2) {
+                return None;
+            }
+            match parts.len() {
+                // A MAC address: the maker's part (first half) stays, the device's part goes.
+                6 => Some(format!(
                     "{}{sep}{}{sep}{}{sep}xx{sep}xx{sep}xx",
                     parts[0], parts[1], parts[2]
-                )
-            })
+                )),
+                // A longer byte string, such as a DHCPv6 DUID: it usually ends with a MAC
+                // address, so only its type (the first two bytes) stays.
+                n if n > 6 => {
+                    let mut s = format!("{}{sep}{}", parts[0], parts[1]);
+                    for _ in 2..n {
+                        s.push(sep);
+                        s.push_str("xx");
+                    }
+                    Some(s)
+                }
+                _ => None,
+            }
         },
     );
+    let text = hide_spaced_macs(&text);
     let text = hide_user_folders(&text);
     hide_keys(&hide_host_name(&text))
+}
+
+/// MAC addresses written as six bytes with spaces (`d8 bb c1 ad 6f 42`, as in the interface
+/// list of Windows' `route print`): the maker's part stays, the device's part goes.
+fn hide_spaced_macs(text: &str) -> String {
+    const LEN: usize = 17; // "hh hh hh hh hh hh"
+    let b = text.as_bytes();
+    let is_mac = |i: usize| {
+        i + LEN <= b.len()
+            && (0..6).all(|k| b[i + 3 * k].is_ascii_hexdigit() && b[i + 3 * k + 1].is_ascii_hexdigit())
+            && (0..5).all(|k| b[i + 3 * k + 2] == b' ')
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + LEN).is_none_or(|c| !c.is_ascii_alphanumeric())
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    let mut i = 0;
+    while i < b.len() {
+        if is_mac(i) {
+            out.push_str(&text[last..i + 8]);
+            out.push_str(" xx xx xx");
+            i += LEN;
+            last = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&text[last..]);
+    out
 }
 
 /// `C:\Users\<name>`, `/home/<name>`, `/Users/<name>`: the account name becomes `<user>`
@@ -589,6 +633,13 @@ fn replace_tokens(text: &str, is_token: impl Fn(char) -> bool, f: impl Fn(&str) 
     out
 }
 
+/// `255.255.255.0`, `128.0.0.0`: a network mask (ones, then zeros), which says nothing about
+/// where the machine is and is needed to read a routing table.
+fn is_netmask(ip: Ipv4Addr) -> bool {
+    let n = u32::from(ip);
+    n != 0 && n.leading_ones() + n.trailing_zeros() == 32
+}
+
 fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -696,6 +747,33 @@ mod tests {
             "Wi-Fi  00-00-5E-xx-xx-xx up, lladdr 02:6f:78:xx:xx:xx at 13:05:22"
         );
         assert_eq!(scrub("guid 5d0e8f5a-0b2c-4f2e"), "guid 5d0e8f5a-0b2c-4f2e");
+    }
+
+    #[test]
+    fn scrubs_spaced_macs_and_duids() {
+        // `route print`'s interface list.
+        assert_eq!(
+            scrub(" 22...00 00 5e 00 53 2a ......Realtek PCIe GbE Family Controller"),
+            " 22...00 00 5e xx xx xx ......Realtek PCIe GbE Family Controller"
+        );
+        // A DHCPv6 DUID ends with a MAC address.
+        assert_eq!(
+            scrub("DUID . . : 00-01-00-01-31-C3-B6-43-00-00-5E-00-53-2A"),
+            "DUID . . : 00-01-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx-xx"
+        );
+        // Five or seven spaced bytes, or bytes glued to words, are not MAC addresses.
+        assert_eq!(scrub("ab cd ef 01 23"), "ab cd ef 01 23");
+        assert_eq!(scrub("x0 00 5e 00 53 2a"), "x0 00 5e 00 53 2a");
+    }
+
+    #[test]
+    fn keeps_network_masks() {
+        assert_eq!(
+            scrub("0.0.0.0  128.0.0.0  On-link  10.0.0.2  mask 255.255.255.0, 240.0.0.0"),
+            "0.0.0.0  128.0.0.0  On-link  10.0.0.2  mask 255.255.255.0, 240.0.0.0"
+        );
+        // A public address is still cut, even one that starts with ones.
+        assert_eq!(scrub("203.0.113.1 and 128.0.0.1"), "203.0.x.x and 128.0.x.x");
     }
 
     #[test]

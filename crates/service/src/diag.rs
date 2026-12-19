@@ -68,7 +68,7 @@ fn section(out: &mut String, title: &str) {
 }
 
 fn describe(r: Response) -> String {
-    match r {
+    oxiwg_ipc::readable_times(&match r {
         Response::Engines { available } => available
             .iter()
             .map(ToString::to_string)
@@ -87,7 +87,7 @@ fn describe(r: Response) -> String {
             .join("\n"),
         Response::Error { message } => format!("error: {message}"),
         other => format!("{other:?}"),
-    }
+    })
 }
 
 /// Runs one command and returns what it printed, or why it couldn't run.

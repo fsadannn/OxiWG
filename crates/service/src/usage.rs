@@ -111,7 +111,14 @@ pub fn watch_verbose() {
 pub fn handle(req: &Request, daemon: &Daemon, mode: ServiceMode) -> Option<Response> {
     let result = match req {
         Request::UsageLog => Ok(()),
-        Request::SetUsageLog { enabled } => usage::set_enabled(*enabled).map_err(|e| e.to_string()),
+        Request::SetUsageLog { enabled } => {
+            let was = usage::enabled();
+            usage::set_enabled(*enabled).map_err(|e| e.to_string()).map(|()| {
+                if *enabled && !was {
+                    daemon.usage_resumed();
+                }
+            })
+        }
         Request::SetVerbose { hours } => usage::set_verbose(*hours)
             .map(|until| {
                 // Applied right away rather than at the next check.
