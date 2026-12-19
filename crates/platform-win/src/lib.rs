@@ -110,11 +110,12 @@ impl Platform for OsPlatform {
                 PS,
                 "-NoProfile",
                 "-Command",
-                // Only the tunnel and TAP adapters' neighbors (the TAP engine's virtual gateway),
-                // not every device of the user's LAN.
-                "$i = (Get-NetAdapter | Where-Object InterfaceDescription -match 'TAP-Windows|OxiWG|Wintun').ifIndex; \
+                // Only the TAP adapters' neighbors (the TAP engine's virtual gateway), not every
+                // device of the user's LAN. The Kernel and Userspace adapters have no link
+                // layer: their "neighbors" are just the addresses the user visited.
+                "$i = (Get-NetAdapter | Where-Object InterfaceDescription -match 'TAP-Windows').ifIndex; \
                  if ($i) { Get-NetNeighbor -InterfaceIndex $i | Where-Object State -ne Unreachable | Format-Table -AutoSize } \
-                 else { 'no TAP or OxiWG adapter' }",
+                 else { 'no TAP adapter' }",
             ],
             &[
                 PS,

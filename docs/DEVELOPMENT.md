@@ -235,7 +235,8 @@ the build does for users is in the [README](../README.md#usage-log-build); how i
   `ev`) and `service-<day>.log` (a second `tracing` layer copying the service log) into
   `<data folder>/usage`, rotating per UTC day and every 8 MB, and deleting the oldest files beyond 50 MB.
   Every line goes through `scrub` (public IPs cut to their first half, key-shaped strings replaced,
-  MAC addresses cut to their maker's half, the host name and `Users\<name>` / `/home/<name>` folders
+  MAC addresses cut to their maker's half (also when written with spaces, as in `route print`;
+  longer byte strings such as a DHCPv6 DUID keep only their first two bytes), network masks kept, the host name and `Users\<name>` / `/home/<name>` folders
   replaced). Warnings and errors from `tracing` are also recorded as `log` events (without the `log.*`
   fields, which name source files on the build machine).
 - Events: `service_start`/`service_stop`, `connect` (engine, options as set and as applied:
@@ -243,8 +244,15 @@ the build does for users is in the [README](../README.md#usage-log-build); how i
   `engine_unavailable`, `connect_failed`, `disconnect` (reason, duration, bytes, reconnects),
   `handshake_stale`, `reconnect` and `reconnect_failed` (cause, attempt), `network_change` (adapters
   added/removed), `sleep` (minutes without a summary: the machine slept), `minute` (bytes,
-  `rx_kbit_s`/`tx_kbit_s`, latency probe/samples/lost/loss_pct/min/avg/max, handshake age), `verbose`,
-  `usage_log`, `export`, `log`.
+  `rx_kbit_s`/`tx_kbit_s`, latency probe/samples/lost/loss_pct/min/avg/max, `lan_latency`, handshake
+  age), `state` (written when recording is turned on: the active tunnel, its engine and options, how
+  long it has been up; `tunnel: null` with none), `verbose`, `usage_log`, `export`, `log`.
+- Turning recording on starts the next `minute` from that moment (traffic and probes while it was off
+  are not lumped into it), and latency samples are only kept while recording.
+- `lan_latency` probes the LAN's router (the IPv4 default route's gateway outside the tunnel) with
+  TCP 53, TCP 80 or ICMP and an 800 ms timeout, to tell Wi-Fi loss from loss on the way to the server.
+  It holds the same fields as `latency` plus `gateway`, or `{"skipped": why}` when the kill switch
+  blocks the LAN or there is no gateway. A router that never answers is tried every sixth round.
 - A TCP latency probe that takes ≥ 900 ms on a path that normally answers in under 450 ms lost its
   first SYN (TCP resends it after about 1 s): it counts as lost, not as a slow round trip.
 - The trace log leaves out the tray's `Status`/`WaitChange` polling; it logs a `status changed` line

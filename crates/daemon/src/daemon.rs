@@ -83,6 +83,24 @@ pub struct Daemon {
     /// summaries stop while it sleeps).
     #[cfg(feature = "usage-log")]
     last_summary: Mutex<Option<SystemTime>>,
+    /// The LAN's router, probed outside the tunnel.
+    #[cfg(feature = "usage-log")]
+    lan: Mutex<LanProbe>,
+}
+
+/// Usage-log build: what the LAN router's probe remembers between rounds.
+#[cfg(feature = "usage-log")]
+#[derive(Debug, Default)]
+struct LanProbe {
+    /// The default gateway outside the tunnel; `None` before the first lookup.
+    gateway: Option<Option<IpAddr>>,
+    /// When the gateway was last looked up.
+    looked_up: Option<Instant>,
+    /// The probe that answered last time.
+    last: Option<LatencyProbe>,
+    /// Rounds in a row with no answer, to probe less often a router that never answers.
+    failures: u32,
+    round: u32,
 }
 
 impl std::fmt::Debug for Daemon {
@@ -141,6 +159,8 @@ impl Daemon {
             adapters: Mutex::new(None),
             #[cfg(feature = "usage-log")]
             last_summary: Mutex::new(None),
+            #[cfg(feature = "usage-log")]
+            lan: Mutex::new(LanProbe::default()),
         }
     }
 
@@ -691,7 +711,7 @@ impl Daemon {
         if !self.latency_wanted(now) {
             return;
         }
-        let (name, setting, last_probe) = {
+        let (name, setting, last_probe, _lan_blocked) = {
             let state = self.lock();
             let Some(a) = state
                 .active
@@ -702,7 +722,18 @@ impl Daemon {
             };
             // The probe that answered last time, for the same target.
             let last_probe = a.latency.as_ref().filter(|l| l.rtt_us.is_some()).map(|l| l.probe);
-            (a.name.clone(), a.settings.latency_target.clone(), last_probe)
+            // The kill switch blocks everything outside the tunnel, the router included,
+            // unless the LAN is allowed.
+            #[cfg(feature = "usage-log")]
+            let lan_blocked = a.session.dns_view().kill_switch && !a.settings.allow_lan;
+            #[cfg(not(feature = "usage-log"))]
+            let lan_blocked = false;
+            (
+                a.name.clone(),
+                a.settings.latency_target.clone(),
+                last_probe,
+                lan_blocked,
+            )
         };
         let auto = setting.as_deref().is_none_or(|t| t.trim().is_empty());
         let summary = self.summary(&name);
@@ -717,12 +748,21 @@ impl Daemon {
                 .is_some_and(|s| s.dns.iter().any(|d| d.parse::<IpAddr>() == Ok(ip)));
             self.measure(ip, auto, is_dns, last_probe)
         });
+        #[cfg(feature = "usage-log")]
+        let lan = oxiwg_reports::usage::enabled().then(|| self.probe_lan(_lan_blocked));
         let mut state = self.lock();
         if let Some(a) = state.active.as_mut().filter(|a| a.name == name) {
             let recorded = probe.map(|p| a.probes.record(p));
             #[cfg(feature = "usage-log")]
-            a.usage
-                .latency(recorded.as_ref().map(|(l, sample)| (*sample, l.probe)));
+            if oxiwg_reports::usage::enabled() {
+                a.usage
+                    .latency(recorded.as_ref().map(|(l, sample)| (*sample, l.probe)));
+                match lan {
+                    Some(Ok(Some((gateway, rtt, probe)))) => a.usage.lan_latency(gateway, rtt, probe),
+                    Some(Err(why)) => a.usage.lan_skipped(why),
+                    _ => {}
+                }
+            }
             a.latency = recorded.map(|(l, _)| l);
             a.next_ping = Instant::now() + PING_INTERVAL;
         }
@@ -828,11 +868,7 @@ impl Daemon {
         let mut state = self.lock();
         let Some(a) = state.active.as_mut() else { return };
         let stats = a.session.stats().ok();
-        let (rx, tx) = stats.as_ref().map_or((0, 0), |s| {
-            s.peers
-                .iter()
-                .fold((0, 0), |(r, t), p| (r + p.rx_bytes, t + p.tx_bytes))
-        });
+        let (rx, tx) = stats.as_ref().map_or((0, 0), totals);
         let handshake_age = stats
             .as_ref()
             .and_then(|s| s.peers.iter().filter_map(|p| p.last_handshake).max())
@@ -848,8 +884,94 @@ impl Daemon {
             "rx_kbit_s": summary.rx_kbit_s,
             "tx_kbit_s": summary.tx_kbit_s,
             "latency": summary.latency,
+            "lan_latency": summary.lan_latency,
             "handshake_age_s": handshake_age,
         });
+    }
+
+    /// Recording was just turned on: the next summary covers only the time from now, and a
+    /// `state` event says what is up, since the `connect` event may predate the recording.
+    pub fn usage_resumed(&self) {
+        *self.last_summary.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.adapters.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut state = self.lock();
+        let Some(a) = state.active.as_mut() else {
+            oxiwg_reports::usage!("state", { "tunnel": Option::<String>::None });
+            return;
+        };
+        let (rx, tx) = traffic(&a.session);
+        a.usage = crate::usage::Window::starting_at(rx, tx);
+        let view = a.session.dns_view();
+        oxiwg_reports::usage!("state", {
+            "tunnel": &a.name,
+            "engine": a.session.engine().to_string(),
+            "engine_auto": a.settings.engine.is_none(),
+            "state": if a.reconnecting { "reconnecting" } else { "connected" },
+            "connected_s": a.since.elapsed().map_or(0, |d| d.as_secs()),
+            "reconnects": a.reconnects,
+            "kill_switch": a.settings.kill_switch,
+            "dns_protection": a.settings.dns_protection,
+            "allow_lan": a.settings.allow_lan,
+            "allowed_adapters": a.settings.allowed_interfaces.len(),
+            "reconnect": a.settings.reconnect,
+            "dns_protected": view.dns_protected,
+            "kill_switch_on": view.kill_switch,
+        });
+    }
+
+    /// One probe of the LAN's router (the default gateway outside the tunnel), so the usage
+    /// log can tell Wi-Fi loss from loss further away. `Ok(None)` when this round skips it.
+    fn probe_lan(&self, blocked: bool) -> Result<Option<LanSample>, &'static str> {
+        if blocked {
+            return Err("the kill switch blocks the LAN");
+        }
+        let (gateway, last) = {
+            let mut lan = self.lan.lock().unwrap_or_else(|e| e.into_inner());
+            let stale = lan
+                .looked_up
+                .is_none_or(|t| t.elapsed() >= crate::USAGE_SUMMARY_INTERVAL);
+            if lan.gateway.is_none() || stale {
+                lan.gateway = Some(self.platform.route_table().ok().and_then(|t| lan_gateway(&t)));
+                lan.looked_up = Some(Instant::now());
+            }
+            lan.round = lan.round.wrapping_add(1);
+            // A router that never answers is tried every sixth round only.
+            if lan.failures >= 3 && lan.round % 6 != 0 {
+                return Ok(None);
+            }
+            (lan.gateway.flatten(), lan.last)
+        };
+        let Some(gateway) = gateway else {
+            return Err("no default gateway outside the tunnel");
+        };
+        let mut order = vec![LatencyProbe::Tcp(53), LatencyProbe::Tcp(80), LatencyProbe::Icmp];
+        if let Some(i) = last.and_then(|l| order.iter().position(|p| *p == l)) {
+            let l = order.remove(i);
+            order.insert(0, l);
+        }
+        let mut answer = None;
+        for probe in &order {
+            let rtt = match *probe {
+                LatencyProbe::Icmp => self.platform.ping(gateway, LAN_TIMEOUT).ok(),
+                LatencyProbe::Tcp(port) => crate::latency::tcp_rtt(gateway, port, LAN_TIMEOUT).ok(),
+            };
+            if let Some(d) = rtt {
+                answer = Some((*probe, u32::try_from(d.as_micros()).unwrap_or(u32::MAX)));
+                break;
+            }
+        }
+        let mut lan = self.lan.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(Some(match answer {
+            Some((probe, us)) => {
+                lan.last = Some(probe);
+                lan.failures = 0;
+                (gateway, Some(us), probe)
+            }
+            None => {
+                lan.failures = lan.failures.saturating_add(1);
+                (gateway, None, last.unwrap_or(order[0]))
+            }
+        }))
     }
 
     /// Every stored tunnel's `.conf` text (with keys: the caller anonymizes it).
@@ -860,6 +982,76 @@ impl Daemon {
             .into_iter()
             .filter_map(|n| self.store.conf_text(&n).ok().map(|c| (n, c)))
             .collect()
+    }
+}
+
+/// Usage-log build: one probe of the LAN's router: the router, its round trip in µs (`None`:
+/// lost) and the probe used.
+#[cfg(feature = "usage-log")]
+type LanSample = (IpAddr, Option<u32>, LatencyProbe);
+
+/// Usage-log build: how long a probe of the LAN's router may take. Well under a TCP
+/// retransmission, so a lost SYN counts as lost.
+#[cfg(feature = "usage-log")]
+const LAN_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// Bytes received and sent over all peers.
+#[cfg(feature = "usage-log")]
+fn totals(s: &oxiwg_platform::TunnelStats) -> (u64, u64) {
+    s.peers
+        .iter()
+        .fold((0, 0), |(r, t), p| (r + p.rx_bytes, t + p.tx_bytes))
+}
+
+#[cfg(feature = "usage-log")]
+fn traffic(session: &TunnelSession) -> (u64, u64) {
+    session.stats().ok().as_ref().map_or((0, 0), totals)
+}
+
+/// The IPv4 default route's next hop with the lowest metric: the LAN's router. The tunnel's
+/// own routes are on-link (Kernel, Userspace) or narrower than `/0` (TAP), so they never match.
+#[cfg(feature = "usage-log")]
+fn lan_gateway(table: &[oxiwg_platform::RouteEntry]) -> Option<IpAddr> {
+    table
+        .iter()
+        .filter(|r| r.destination == "0.0.0.0/0" && r.table.as_deref().is_none_or(|t| t == "main"))
+        .filter_map(|r| {
+            let gw = r.gateway.as_deref()?.parse::<IpAddr>().ok()?;
+            gw.is_ipv4().then_some((r.metric.unwrap_or(u32::MAX), gw))
+        })
+        .min_by_key(|(metric, _)| *metric)
+        .map(|(_, gw)| gw)
+}
+
+#[cfg(all(test, feature = "usage-log"))]
+mod lan_tests {
+    use super::lan_gateway;
+    use oxiwg_platform::RouteEntry;
+
+    fn route(dest: &str, gw: Option<&str>, metric: u32, table: Option<&str>) -> RouteEntry {
+        RouteEntry {
+            destination: dest.into(),
+            gateway: gw.map(Into::into),
+            interface: "x".into(),
+            metric: Some(metric),
+            table: table.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn picks_the_default_route_outside_the_tunnel() {
+        let table = [
+            // A full tunnel's halves (on-link) and a TAP gateway's: not `/0`.
+            route("0.0.0.0/1", None, 0, None),
+            route("128.0.0.0/1", Some("10.0.0.1"), 0, None),
+            route("0.0.0.0/0", Some("192.168.1.1"), 50, None),
+            route("0.0.0.0/0", Some("192.168.2.1"), 70, None),
+            route("::/0", Some("fe80::1"), 10, None),
+            // Linux policy routing table of a VPN.
+            route("0.0.0.0/0", Some("10.9.9.9"), 1, Some("51820")),
+        ];
+        assert_eq!(lan_gateway(&table), Some("192.168.1.1".parse().unwrap()));
+        assert_eq!(lan_gateway(&table[..2]), None);
     }
 }
 

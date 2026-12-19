@@ -187,7 +187,7 @@ fn serve(daemon: &Daemon, mut conn: Connection, mode: ServiceMode, stop: &Sender
         if let Ok(r) = &req
             && !polling
         {
-            debug!(req = ?r.redacted(), "request");
+            debug!(req = %oxiwg_ipc::readable_times(&format!("{:?}", r.redacted())), "request");
         }
         let resp = match req {
             Ok(Request::Info) => Response::Info {
@@ -234,7 +234,7 @@ fn serve(daemon: &Daemon, mut conn: Connection, mode: ServiceMode, stop: &Sender
             }
         };
         if !polling {
-            trace!(resp = ?resp.redacted(), "response");
+            trace!(resp = %oxiwg_ipc::readable_times(&format!("{:?}", resp.redacted())), "response");
         } else if let Some(summary) = polled(&resp)
             && last_polled.as_ref() != Some(&summary)
         {

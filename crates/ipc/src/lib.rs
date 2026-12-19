@@ -804,6 +804,53 @@ pub fn utc_time(secs: u64) -> UtcTime {
     }
 }
 
+/// Replaces the `SystemTime { .. }` that `Debug` prints (Windows: 100 ns intervals since 1601;
+/// Unix: `tv_sec`/`tv_nsec`), on one line or pretty-printed, with a UTC date, so logs and
+/// diagnostics are readable.
+pub fn readable_times(text: &str) -> String {
+    const OPEN: &str = "SystemTime {";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(OPEN) {
+        out.push_str(&rest[..i]);
+        let after = &rest[i + OPEN.len()..];
+        match parse_system_time(after) {
+            Some((secs, used)) => {
+                out.push_str(&utc_time(secs).to_string());
+                rest = &after[used..];
+            }
+            None => {
+                out.push_str(OPEN);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Seconds since the Unix epoch and the length up to and including the closing brace.
+fn parse_system_time(s: &str) -> Option<(u64, usize)> {
+    let end = s.find('}')?;
+    let mut fields = std::collections::HashMap::new();
+    for part in s[..end].split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (k, v) = part.split_once(':')?;
+        fields.insert(k.trim(), v.trim().parse::<u64>().ok()?);
+    }
+    // 100 ns intervals between 1601-01-01 and 1970-01-01.
+    const UNIX_EPOCH_INTERVALS: u64 = 116_444_736_000_000_000;
+    let secs = match (fields.get("intervals"), fields.get("tv_sec")) {
+        (Some(&i), None) if fields.len() == 1 => i.checked_sub(UNIX_EPOCH_INTERVALS)? / 10_000_000,
+        (None, Some(&s)) if fields.len() == 2 && fields.contains_key("tv_nsec") => s,
+        _ => return None,
+    };
+    Some((secs, end + 1))
+}
+
 /// Now, in UTC.
 pub fn utc_now() -> UtcTime {
     let secs = std::time::SystemTime::now()
@@ -822,5 +869,30 @@ mod time_tests {
         assert_eq!(utc_time(0).compact(), "19700101-000000");
         assert_eq!(utc_time(1_797_456_905).compact(), "20261216-213505");
         assert_eq!(utc_time(951_782_400).to_string(), "2000-02-29 00:00:00 UTC");
+    }
+
+    #[test]
+    fn readable_times_replaces_debug_system_times() {
+        use super::readable_times;
+        assert_eq!(
+            readable_times("until: Some(SystemTime { intervals: 134421284140000000 }) }"),
+            "until: Some(2026-12-19 04:33:34 UTC) }"
+        );
+        assert_eq!(
+            readable_times(
+                "since: Some(\n    SystemTime {\n        intervals: 134421113366974642,\n    },\n),"
+            ),
+            "since: Some(\n    2026-12-18 23:48:56 UTC,\n),"
+        );
+        assert_eq!(
+            readable_times("t: SystemTime { tv_sec: 1797456905, tv_nsec: 12 }"),
+            "t: 2026-12-16 21:35:05 UTC"
+        );
+        // Anything else stays as it was.
+        assert_eq!(
+            readable_times("SystemTime { foo: 1 } x"),
+            "SystemTime { foo: 1 } x"
+        );
+        assert_eq!(readable_times("SystemTime {"), "SystemTime {");
     }
 }
