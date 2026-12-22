@@ -8,10 +8,11 @@
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use oxiwg_ipc::ServiceMode;
+use oxiwg_ipc::transport::OWNER_OPTION;
 use oxiwg_platform_win::OsPlatform;
 use tracing::{error, info};
 use windows_service::service::{
@@ -30,8 +31,12 @@ const DESCRIPTION: &str = "Brings OxiWG WireGuard tunnels up and applies their r
 
 define_windows_service!(ffi_service_main, service_main);
 
+/// The user the registration names, for [`run`] (the SCM calls it with no context).
+static OWNER: OnceLock<Option<String>> = OnceLock::new();
+
 /// Hands this process to the Service Control Manager; returns when the service stops.
-pub fn dispatch() -> Result<(), String> {
+pub fn dispatch(owner: Option<String>) -> Result<(), String> {
+    let _ = OWNER.set(owner);
     service_dispatcher::start(NAME, ffi_service_main).map_err(|e| format!("not started by the SCM: {e}"))
 }
 
@@ -78,7 +83,7 @@ fn run() -> Result<(), String> {
     set(status(ServiceState::Running, 0));
     let opts = server::Options {
         mode: ServiceMode::Service,
-        owner: None,
+        owner: OWNER.get().cloned().flatten(),
     };
     let result = server::run(Box::new(OsPlatform), opts, |tx| {
         if let Ok(mut g) = stop.lock() {
@@ -93,7 +98,29 @@ fn manager(access: ServiceManagerAccess) -> Result<ServiceManager, String> {
     ServiceManager::local_computer(None::<&str>, access).map_err(|e| format!("Service Control Manager: {e}"))
 }
 
-pub fn install(exe: &Path) -> Result<(), String> {
+/// The SID after the owner option in a service's command line.
+fn owner_in(command: &str) -> Option<String> {
+    let mut words = command.split_whitespace();
+    words.find(|w| *w == OWNER_OPTION)?;
+    words.next().map(str::to_owned)
+}
+
+/// The user an existing registration is for, so that an upgrade (the installer doesn't know
+/// the user) keeps the service as private as it was.
+fn registered_owner() -> Option<String> {
+    let svc = manager(ServiceManagerAccess::CONNECT)
+        .ok()?
+        .open_service(NAME, ServiceAccess::QUERY_CONFIG)
+        .ok()?;
+    let config = svc.query_config().ok()?;
+    owner_in(&config.executable_path.to_string_lossy())
+}
+
+pub fn install(exe: &Path, owner: Option<String>) -> Result<(), String> {
+    let mut launch_arguments: Vec<OsString> = vec!["service".into()];
+    if let Some(sid) = owner.or_else(registered_owner) {
+        launch_arguments.extend([OWNER_OPTION.into(), sid.into()]);
+    }
     // Replace an older registration (e.g. one pointing to a previous install folder).
     uninstall()?;
     let m = manager(ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)?;
@@ -104,7 +131,7 @@ pub fn install(exe: &Path) -> Result<(), String> {
         start_type: ServiceStartType::AutoStart,
         error_control: ServiceErrorControl::Normal,
         executable_path: exe.to_path_buf(),
-        launch_arguments: vec!["service".into()],
+        launch_arguments,
         dependencies: vec![],
         account_name: None, // LocalSystem
         account_password: None,

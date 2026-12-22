@@ -19,6 +19,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use oxiwg_ipc::ServiceMode;
+use oxiwg_ipc::transport::{OWNER_OPTION, Owner};
 use oxiwg_manager::{Health, SessionOptions, TunnelSession, backoff};
 use oxiwg_platform::{Engine, Platform};
 use tracing::{error, info, warn};
@@ -69,26 +70,34 @@ fn init_logging(to_file: bool) {
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 
-/// Parses `[--owner-uid <uid>]` and, for the others, `--start-helper`.
-fn parse_owner(args: &[&str]) -> Result<(Option<u32>, bool), String> {
-    let mut owner = None;
+/// Parses `[--owner-uid <uid>]` (`--owner-sid <sid>` on Windows) and `[--start-helper]`.
+fn parse_owner(args: &[&str]) -> Result<(Option<Owner>, bool), String> {
+    let mut owner: Option<Owner> = None;
     let mut start_helper = false;
     let mut it = args.iter();
     while let Some(&a) = it.next() {
         match a {
-            "--owner-uid" => {
-                let v = it.next().ok_or("--owner-uid needs a user id")?;
+            OWNER_OPTION => {
+                let v = it
+                    .next()
+                    .ok_or_else(|| format!("{OWNER_OPTION} needs a user id"))?;
                 owner = Some(v.parse().map_err(|_| format!("invalid user id: {v}"))?);
             }
             "--start-helper" => start_helper = true,
             other => return Err(format!("unknown option: {other}\nusage: {USAGE}")),
         }
     }
-    // pkexec says who asked for it.
-    if owner.is_none() && cfg!(unix) {
-        owner = std::env::var("PKEXEC_UID").ok().and_then(|v| v.parse().ok());
-    }
     Ok((owner, start_helper))
+}
+
+/// Who a helper started without the option serves: whoever asked `pkexec` for it, or the
+/// user running it on Windows (the same one, unless another administrator's account was used).
+fn helper_owner(given: Option<Owner>) -> Option<Owner> {
+    #[cfg(unix)]
+    let default = || std::env::var("PKEXEC_UID").ok().and_then(|v| v.parse().ok());
+    #[cfg(windows)]
+    let default = || oxiwg_ipc::transport::current_user().ok();
+    given.or_else(default)
 }
 
 /// Runs the IPC loop until a stop signal (or, for a helper, until the tray lets it go).
@@ -144,20 +153,20 @@ fn main() -> ExitCode {
         ["run", "--helper", rest @ ..] => parse_owner(rest).and_then(|(owner, _)| {
             serve(server::Options {
                 mode: ServiceMode::Helper,
-                owner,
+                owner: helper_owner(owner),
             })
         }),
-        ["install"] => install::install(),
+        ["install", rest @ ..] => parse_owner(rest).and_then(|(owner, _)| install::install(owner)),
         ["stop"] => install::stop(),
         ["uninstall", rest @ ..] => parse_owner(rest).and_then(|(owner, start_helper)| {
             install::uninstall()?;
             if start_helper {
-                install::spawn_helper(owner)?;
+                install::spawn_helper(helper_owner(owner))?;
             }
             Ok(())
         }),
         #[cfg(windows)]
-        ["service"] => winsvc::dispatch(),
+        ["service", rest @ ..] => parse_owner(rest).and_then(|(owner, _)| winsvc::dispatch(owner)),
         // Brings a tunnel up until Enter is pressed, without the IPC loop.
         ["up", path, rest @ ..] => {
             parse_up(rest).and_then(|(engine, opts)| up(&platform, path, engine, &opts))
@@ -172,9 +181,9 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-const USAGE: &str = "oxiwg-service run [--helper [--owner-uid <uid>]]\n       \
-                     oxiwg-service install\n       \
-                     oxiwg-service uninstall [--start-helper [--owner-uid <uid>]]\n       \
+const USAGE: &str = "oxiwg-service run [--helper [--owner-uid <uid> | --owner-sid <sid>]]\n       \
+                     oxiwg-service install [--owner-sid <sid>]\n       \
+                     oxiwg-service uninstall [--start-helper [--owner-uid <uid> | --owner-sid <sid>]]\n       \
                      oxiwg-service stop\n       \
                      oxiwg-service check <file.conf>\n       \
                      oxiwg-service up <file.conf> [kernel|userspace|tap] [--kill-switch] [--dns-protection] \

@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use oxiwg_daemon::{Daemon, Store};
-use oxiwg_ipc::transport::{Connection, Listener, default_endpoint};
+use oxiwg_ipc::transport::{Connection, Listener, Owner, default_endpoint};
 use oxiwg_ipc::{IpcError, Request, Response, ServiceMode};
 use oxiwg_platform::Platform;
 use tracing::{debug, info, trace, warn};
@@ -25,11 +25,11 @@ const TICK: Duration = Duration::from_secs(5);
 /// A helper with no client for this long stops by itself.
 pub const HELPER_IDLE: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     pub mode: ServiceMode,
-    /// Unix: the user allowed on the socket of a helper (the one who started it).
-    pub owner: Option<u32>,
+    /// The only user allowed in: who started the helper or, on Windows, installed the service.
+    pub owner: Option<Owner>,
 }
 
 /// Tracks connected clients, so an idle helper can tell when it was left alone.
