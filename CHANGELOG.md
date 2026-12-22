@@ -7,15 +7,6 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [0.1.4] - 2026-12-22
 
-### Fixed
-
-- **Windows:** the service log and the diagnostics report no longer include your Windows user's identifier
-  (SID).
-- **Windows:** connecting with the Userspace engine no longer logs a harmless "Failed to find matching
-  adapter name" error.
-
-## [0.1.3] - 2026-12-22
-
 ### Added
 
 - **Packet loss by section.** While the window is open, it shows where packets get lost: up to your
@@ -37,6 +28,8 @@ What changes for people who use OxiWG, newest version first. The format follows
 - Tunnels whose `Endpoint` is a host name could fail to come back after a reconnect or a settings change
   while the kill switch or DNS protection was on. OxiWG now remembers the server's last known address.
 - **Windows:** the Kernel engine ignored `MTU =` in the `.conf`.
+- **Windows:** connecting with the Userspace engine no longer logs a harmless "Failed to find matching
+  adapter name" error.
 
 ### Security
 
@@ -69,5 +62,4 @@ it from source; macOS is still being tested.
 
 [Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.4...main
 [0.1.4]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.4
-[0.1.3]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.3
 [0.1.2]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.2
