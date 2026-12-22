@@ -48,9 +48,14 @@ impl WintunDevice {
         // SAFETY: full path to the official DLL, just verified by SHA-256.
         let wintun = unsafe { wintun::load_from_path(&path) }
             .map_err(|e| PlatformError::MissingDriver(format!("wintun.dll ({e})")))?;
-        let adapter = match wintun::Adapter::open(&wintun, name) {
-            Ok(a) => a,
-            Err(_) => wintun::Adapter::create(&wintun, name, "OxiWG", Some(ADAPTER_GUID)).map_err(err)?,
+        // Usually there is no adapter to open, and Wintun logs an error for trying.
+        let exists = crate::net::interfaces().map_or(true, |all| all.iter().any(|i| i.name == name));
+        let opened = exists
+            .then(|| wintun::Adapter::open(&wintun, name).ok())
+            .flatten();
+        let adapter = match opened {
+            Some(a) => a,
+            None => wintun::Adapter::create(&wintun, name, "OxiWG", Some(ADAPTER_GUID)).map_err(err)?,
         };
         adapter.set_mtu(usize::from(mtu)).map_err(err)?;
         let session = Arc::new(adapter.start_session(wintun::MAX_RING_CAPACITY).map_err(err)?);

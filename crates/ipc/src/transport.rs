@@ -388,7 +388,8 @@ mod sys {
                 sd,
                 pending: None,
                 access: match owner {
-                    Some(sid) => format!("SYSTEM, administrators and user {sid}"),
+                    // Without the SID: this goes to the log, and people share their reports.
+                    Some(_) => "SYSTEM, administrators and one user".into(),
                     None => "SYSTEM, administrators and interactive users".into(),
                 },
             };

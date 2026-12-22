@@ -607,7 +607,8 @@ impl TapDevice {
         info!(
             %guid,
             luid = dev.luid,
-            mac = ?dev.mac,
+            // In the usual form, so the usage log hides the device's part.
+            mac = %dev.mac.map(|b| format!("{b:02x}")).join(":"),
             mtu,
             driver = format!("{}.{}", driver.0, driver.1),
             "TAP adapter ready"

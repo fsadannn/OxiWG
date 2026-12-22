@@ -112,8 +112,8 @@ Make sure the service is not installed (`sc.exe query OxiWG` says it doesn't exi
       after the target. `oxiwg status` prints the probe, and on "no reply" the reason for each probe.
 - [ ] Packet loss card: the router and the server show their loss, or that they ignore probes; with the
       kill switch on, that it blocks them. Turning _Measure latency and packet loss_ off removes the card.
-- [ ] The service log says `access=SYSTEM, administrators and user S-1-5-21-…`. From another Windows
-      account logged on at the same time, `oxiwg status` says the service is running for another user.
+- [ ] The service log says `access=SYSTEM, administrators and one user`. From another Windows account
+      logged on at the same time, `oxiwg status` says the service is running for another user.
 - [ ] Quit the tray: the tunnel goes down and `oxiwg-service.exe` is no longer running.
 - [ ] End `oxiwg-tray.exe` from Task Manager: about 60 s later the helper exits by itself.
 
