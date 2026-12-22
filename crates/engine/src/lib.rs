@@ -7,7 +7,7 @@
 
 mod allowed;
 mod backend;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 mod batch;
 /// The kernel refuses `UDP_SEGMENT` sends with more segments than this.
 const MAX_GSO_SEGMENTS: usize = 64;
@@ -17,4 +17,4 @@ mod sockopt;
 
 pub use allowed::AllowedIps;
 pub use backend::{CreatedDevice, DeviceFactory, UserspaceBackend};
-pub use engine::{EngineOptions, UserspaceEngine};
+pub use engine::{EngineOptions, SocketHook, UserspaceEngine};

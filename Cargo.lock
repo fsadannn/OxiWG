@@ -3116,6 +3116,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxiwg-android"
+version = "0.1.4"
+dependencies = [
+ "jni",
+ "oxiwg-config",
+ "oxiwg-mobile",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "oxiwg-cli"
 version = "0.1.4"
 dependencies = [
@@ -3209,6 +3221,23 @@ dependencies = [
  "oxiwg-config",
  "oxiwg-platform",
  "tracing",
+]
+
+[[package]]
+name = "oxiwg-mobile"
+version = "0.1.4"
+dependencies = [
+ "base64 0.23.1",
+ "boringtun",
+ "libc",
+ "oxiwg-config",
+ "oxiwg-engine",
+ "oxiwg-manager",
+ "oxiwg-platform",
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -55,6 +55,7 @@ fn kernel_traffic_goes_through_tun_and_engine() {
     let (b_priv, b_pub) = keypair(8);
     let local = || EngineOptions {
         bind_ip: Some("127.0.0.1".parse().unwrap()),
+        ..EngineOptions::default()
     };
 
     // B: simulated remote peer, with an in-memory device.

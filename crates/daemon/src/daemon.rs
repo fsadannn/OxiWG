@@ -13,6 +13,7 @@ use oxiwg_ipc::{
     HistoryEntry, Hop, HopLatency, HopResult, Latency, LatencyProbe, Outcome as EndReason, PROTOCOL_VERSION,
     Request, Response, TunnelSettings, TunnelState, TunnelStatus, TunnelSummary,
 };
+use oxiwg_manager::silence::{Change, Silence};
 use oxiwg_manager::{Health, SessionOptions, TunnelSession, backoff};
 use oxiwg_platform::{Engine, Platform, PlatformError};
 use tracing::{debug, info, warn};
@@ -20,7 +21,6 @@ use tracing::{debug, info, warn};
 use crate::Store;
 use crate::history::History;
 use crate::latency::{HopRound, HopTracker, ROUTER_PROBES, SERVER_PROBES, probe_hop};
-use crate::silence::{Change, Silence};
 
 /// How often the active tunnel's latency is measured.
 pub const PING_INTERVAL: Duration = Duration::from_secs(5);

@@ -1,4 +1,4 @@
-//! Batched UDP I/O on Linux: `recvmmsg` with UDP GRO for receiving, `sendmsg` with UDP GSO
+//! Batched UDP I/O on Linux and Android: `recvmmsg` with UDP GRO for receiving, `sendmsg` with UDP GSO
 //! (`UDP_SEGMENT`) for sending. Each turns many datagrams into one system call.
 #![allow(unsafe_code)]
 
@@ -31,6 +31,24 @@ fn set_int(socket: &UdpSocket, level: libc::c_int, option: libc::c_int, value: l
 /// Asks the kernel to coalesce incoming datagrams (Linux 5.0+); `false` if unsupported.
 pub fn enable_gro(socket: &UdpSocket) -> bool {
     set_int(socket, libc::SOL_UDP, libc::UDP_GRO, 1)
+}
+
+/// Whether the kernel knows UDP GSO (Linux 4.18+). It must be asked: an older one (4.14 is common
+/// on Android phones) ignores `UDP_SEGMENT` without an error and sends the whole run as a single
+/// fragmented datagram.
+pub fn gso_supported(socket: &UdpSocket) -> bool {
+    let mut value: libc::c_int = 0;
+    let mut len = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: a valid socket, and a c_int with its length for the answer.
+    unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_UDP,
+            libc::UDP_SEGMENT,
+            (&mut value as *mut libc::c_int).cast(),
+            &mut len,
+        ) == 0
+    }
 }
 
 fn to_std(addr: &libc::sockaddr_storage) -> Option<SocketAddr> {
@@ -249,6 +267,7 @@ mod tests {
     fn gso_send_arrives_as_separate_datagrams() {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
         let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        assert!(gso_supported(&tx));
         let mut data = Vec::new();
         for i in 0..5u8 {
             data.extend(std::iter::repeat_n(i, if i == 4 { 300 } else { 1000 }));

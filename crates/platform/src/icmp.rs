@@ -76,7 +76,7 @@ pub fn sized_ping(target: IpAddr, size: u16, timeout: Duration) -> Result<Durati
 /// Forbids fragmenting what the socket sends, also by this machine.
 fn dont_fragment(fd: &Fd, v6: bool) -> Result<()> {
     // Linux: "probe" also ignores the path MTU the kernel remembers, which may be old.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let (level, name, value) = if v6 {
         (
             libc::IPPROTO_IPV6,
@@ -87,7 +87,7 @@ fn dont_fragment(fd: &Fd, v6: bool) -> Result<()> {
         (libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_PROBE)
     };
     // `IPV6_DONTFRAG` from macOS's netinet6/in6.h, which the libc crate lacks.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let (level, name, value) = if v6 {
         (libc::IPPROTO_IPV6, 62, 1)
     } else {

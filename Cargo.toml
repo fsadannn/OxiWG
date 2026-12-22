@@ -19,6 +19,7 @@ oxiwg-engine = { path = "crates/engine" }
 oxiwg-ipc = { path = "crates/ipc" }
 oxiwg-l2 = { path = "crates/l2" }
 oxiwg-manager = { path = "crates/manager" }
+oxiwg-mobile = { path = "crates/mobile" }
 oxiwg-platform = { path = "crates/platform" }
 oxiwg-platform-linux = { path = "crates/platform-linux" }
 oxiwg-platform-mac = { path = "crates/platform-mac" }

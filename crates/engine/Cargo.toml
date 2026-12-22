@@ -16,7 +16,7 @@ ipnet.workspace = true
 tracing.workspace = true
 socket2 = "0.6"
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 libc.workspace = true
 
 [dev-dependencies]
