@@ -5,6 +5,15 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-22
+
+### Fixed
+
+- **Windows:** the service log and the diagnostics report no longer include your Windows user's identifier
+  (SID).
+- **Windows:** connecting with the Userspace engine no longer logs a harmless "Failed to find matching
+  adapter name" error.
+
 ## [0.1.3] - 2026-12-22
 
 ### Added
@@ -58,6 +67,7 @@ it from source; macOS is still being tested.
 - **Command line:** `oxiwg` does everything the window does.
 - **Windows setup program** that installs, updates and uninstalls OxiWG.
 
-[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.3...main
+[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.4...main
+[0.1.4]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.4
 [0.1.3]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.3
 [0.1.2]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.2
