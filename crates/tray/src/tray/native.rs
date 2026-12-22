@@ -75,6 +75,49 @@ fn menu(view: &TrayView) -> Result<Menu, String> {
     Ok(menu)
 }
 
+/// Copies `text` into a fixed, NUL-terminated buffer, cut on a character boundary.
+#[cfg(windows)]
+fn fill(buf: &mut [u16], text: &str) {
+    let mut n = 0;
+    for c in text.chars() {
+        if n + c.len_utf16() >= buf.len() {
+            break;
+        }
+        n += c.encode_utf16(&mut buf[n..]).len();
+    }
+    buf[n] = 0;
+}
+
+#[cfg(windows)]
+impl Tray {
+    /// Shows a notification from the tray icon; Windows 10 and later draw it like any other.
+    #[allow(unsafe_code)]
+    pub fn notify(&self, n: &crate::notify::Notification) {
+        use windows_sys::Win32::UI::Shell::{
+            NIF_INFO, NIIF_INFO, NIIF_RESPECT_QUIET_TIME, NIIF_WARNING, NIM_MODIFY, NOTIFYICONDATAW,
+            Shell_NotifyIconW,
+        };
+        // SAFETY: plain-data struct, valid when zeroed.
+        let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
+        data.cbSize = size_of::<NOTIFYICONDATAW>() as u32;
+        data.hWnd = self.icon.window_handle();
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_RESPECT_QUIET_TIME | if n.warning { NIIF_WARNING } else { NIIF_INFO };
+        fill(&mut data.szInfoTitle, &n.title);
+        fill(&mut data.szInfo, &n.body);
+        // `tray-icon` numbers its icons from 1 but doesn't say which one this is. The window
+        // belongs to this icon alone, so a wrong number just fails.
+        let shown = (1..=8).any(|id| {
+            data.uID = id;
+            // SAFETY: a complete struct and the live window of our own icon.
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
+        });
+        if !shown {
+            eprintln!("oxiwg-tray: could not show a notification");
+        }
+    }
+}
+
 impl Tray {
     pub fn new() -> Result<Self, String> {
         MenuEvent::set_event_handler(Some(std::sync::Arc::new(|e: MenuEvent| {

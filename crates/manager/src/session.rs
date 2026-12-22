@@ -7,6 +7,7 @@ use oxiwg_platform::{
 };
 use tracing::{info, warn};
 
+use crate::endpoints::{Endpoints, system_lookup};
 use crate::{Health, HealthMonitor, HealthPolicy, NetPlan, plan};
 
 /// Tunnel options (the ones from WireGuide's settings).
@@ -44,6 +45,10 @@ pub struct DnsView {
 pub struct TunnelSession {
     name: String,
     config: TunnelConfig,
+    /// The peers' addresses, kept for rebuilds that can't look them up.
+    endpoints: Endpoints,
+    /// The first peer endpoint the tunnel that is up uses.
+    server: Option<std::net::IpAddr>,
     options: SessionOptions,
     backend: Box<dyn TunnelBackend>,
     routes: Box<dyn Routes>,
@@ -83,6 +88,8 @@ impl TunnelSession {
         let mut session = TunnelSession {
             name: name.to_owned(),
             config: config.clone(),
+            endpoints: Endpoints::default(),
+            server: None,
             options: options.clone(),
             backend: platform.backend(engine)?,
             routes: platform.routes(),
@@ -96,24 +103,26 @@ impl TunnelSession {
             carried: Vec::new(),
         };
         // If anything fails from here on, `Drop` undoes what was applied (firewall included).
-        session.bring_up()?;
+        session.bring_up(true)?;
         info!(%name, %engine, routes = session.applied_routes.len(), "tunnel up");
         Ok(session)
     }
 
     /// Engine, firewall, addresses, routes and DNS. The firewall goes before the routes
-    /// so nothing leaks while configuring.
-    fn bring_up(&mut self) -> Result<()> {
+    /// so nothing leaks while configuring. `refresh`: look the endpoints' names up again.
+    fn bring_up(&mut self, refresh: bool) -> Result<()> {
+        let (config, endpoints) = self.endpoints.resolve(&self.config, refresh, system_lookup);
+        self.server = endpoints.first().map(|e| e.ip());
         // The physical route is queried before adding ours.
         let physical = |s: &Self, ip| s.routes.physical_route_to(ip);
-        self.backend.up(&self.config)?;
+        self.backend.up(&config)?;
         self.backend_up = true;
         let index = self
             .backend
             .interface_index()
             .ok_or_else(|| PlatformError::Other("the engine did not report the interface index".into()))?;
         let link = self.backend.ethernet_link();
-        let mut plan: NetPlan = plan(&self.config, index, link.as_ref(), |ip| physical(self, ip))?;
+        let mut plan: NetPlan = plan(&config, &endpoints, index, link.as_ref(), |ip| physical(self, ip))?;
         if self.options.allow_lan {
             plan.routes
                 .extend(crate::lan::bypass_routes(&self.config, |ip| physical(self, ip)));
@@ -127,12 +136,17 @@ impl TunnelSession {
         } else {
             // Atomically replaces the previous rules.
             match self.firewall.enable(&policy) {
-                // Automatic DNS protection (full tunnel) must not prevent connecting on a system
-                // that has no firewall yet; if the user asked for it, it is an error.
+                // Automatic protection (DNS and IPv6, full tunnel) must not prevent connecting on a
+                // system that has no firewall yet; if the user asked for it, it is an error.
                 Err(PlatformError::NotImplemented(what))
                     if !self.options.kill_switch && !self.options.dns_protection =>
                 {
-                    warn!(name = %self.name, "{what} not available on this system; no DNS protection");
+                    warn!(name = %self.name, "{what} not available on this system; no DNS or IPv6 protection");
+                }
+                // Blocking IPv6 is all there was to do, and nobody asked for it (e.g. `nft` is
+                // not installed): not a reason to refuse to connect.
+                Err(e) if !policy.kill_switch && policy.dns_servers.is_none() => {
+                    warn!(name = %self.name, error = %e, "IPv6 outside the tunnel is not blocked");
                 }
                 r => r?,
             }
@@ -159,6 +173,7 @@ impl TunnelSession {
             tunnel_interface: index,
             allowed_interfaces: self.options.allowed_interfaces.clone(),
             allowed_endpoints: plan.endpoints.clone(),
+            block_ipv6: self.config.leaves_ipv6_out(),
             dns_servers: protect_dns.then(|| plan.dns.servers.clone()),
             allowed_networks: if self.options.allow_lan {
                 crate::lan::allowed_networks()
@@ -166,6 +181,17 @@ impl TunnelSession {
                 Vec::new()
             },
         }
+    }
+
+    /// The VPN server's public address, if known.
+    pub fn server(&self) -> Option<std::net::IpAddr> {
+        self.server
+    }
+
+    /// Some peer has `PersistentKeepalive`, so a live tunnel always has a recent handshake,
+    /// also when idle.
+    pub fn has_keepalive(&self) -> bool {
+        self.config.peers.iter().any(|p| p.persistent_keepalive.is_some())
     }
 
     pub fn name(&self) -> &str {
@@ -246,9 +272,13 @@ impl TunnelSession {
     /// Rebuilds engine, routes and DNS without removing the firewall, so the kill switch
     /// lets nothing out during the reconnect (endpoints stay allowed).
     pub fn reconnect(&mut self) -> Result<()> {
+        self.rebuild(true)
+    }
+
+    fn rebuild(&mut self, refresh_endpoints: bool) -> Result<()> {
         self.carry_counters();
         self.teardown(false)?;
-        self.bring_up()?;
+        self.bring_up(refresh_endpoints)?;
         self.health.reset(SystemTime::now());
         info!(name = %self.name, "tunnel reconnected");
         Ok(())
@@ -265,7 +295,8 @@ impl TunnelSession {
         } != *options;
         self.options = options.clone();
         if rebuild {
-            self.reconnect()?;
+            // The server was fine a moment ago: no need to wait for DNS.
+            self.rebuild(false)?;
         }
         Ok(rebuild)
     }

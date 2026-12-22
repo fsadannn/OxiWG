@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::SystemTime;
 
 use oxiwg_ipc::transport::{Connection, connect, default_endpoint};
-use oxiwg_ipc::{Request, Response, TunnelSettings, TunnelState, TunnelStatus};
+use oxiwg_ipc::{Hop, HopResult, Request, Response, TunnelSettings, TunnelState, TunnelStatus};
 use oxiwg_platform::Engine;
 
 const USAGE: &str = "usage:
@@ -18,6 +18,7 @@ const USAGE: &str = "usage:
   oxiwg set <name> [--engine auto|kernel|userspace|tap] [--kill-switch on|off]
                    [--dns-protection on|off] [--reconnect on|off] [--auto-connect on|off]
                    [--allow-lan on|off] [--latency-target <host>|auto]
+                   [--measure-latency on|off]
                    [--allow-if <index>]... [--clear-allow-if]
   oxiwg engines
   oxiwg interfaces          network adapters and their index, for --allow-if
@@ -375,6 +376,7 @@ fn apply(mut s: TunnelSettings, opts: &[&str]) -> Result<TunnelSettings, String>
                     s.allowed_interfaces.push(i);
                 }
             }
+            "--measure-latency" => s.measure_latency = on_off(it.next())?,
             "--clear-allow-if" => s.allowed_interfaces.clear(),
             "--latency-target" => {
                 s.latency_target = match it.next().copied() {
@@ -422,7 +424,12 @@ fn print_status(tunnels: &[TunnelStatus]) {
         }
         if let Some(l) = &t.latency {
             let rtt = match (l.rtt_us, &l.error) {
-                (Some(us), _) => format!("{:.1} ms ({})", f64::from(us) / 1000.0, l.probe),
+                (Some(us), _) => format!(
+                    "{:.1} ms ({}), {}% loss",
+                    f64::from(us) / 1000.0,
+                    l.probe,
+                    l.loss_pct
+                ),
                 (None, Some(e)) => format!("no reply ({e})"),
                 (None, None) => "no reply".into(),
             };
@@ -431,6 +438,29 @@ fn print_status(tunnels: &[TunnelStatus]) {
                 l.target,
                 if l.auto { " (auto)" } else { "" }
             );
+            for h in &t.path {
+                let hop = match h.hop {
+                    Hop::Router => "router",
+                    Hop::Server => "server, outside the tunnel",
+                };
+                let result = match &h.result {
+                    HopResult::Measured {
+                        target,
+                        rtt_us,
+                        loss_pct,
+                        probe,
+                    } => {
+                        let rtt = rtt_us.map_or("no reply".into(), |us| {
+                            format!("{:.1} ms ({probe})", f64::from(us) / 1000.0)
+                        });
+                        format!("{target}: {rtt}, {loss_pct}% loss")
+                    }
+                    HopResult::NoAnswer { target } => format!("{target}: does not answer probes"),
+                    HopResult::KillSwitch => "blocked by the kill switch".into(),
+                    HopResult::Unknown => "address not known".into(),
+                };
+                println!("    {hop}: {result}");
+            }
         }
         if let Some(stats) = &t.stats {
             for p in &stats.peers {

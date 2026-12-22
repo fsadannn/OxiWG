@@ -10,6 +10,7 @@ mod bridge;
 mod elevate;
 mod icon;
 mod motion;
+mod notify;
 mod prefs;
 mod reports;
 mod single;
@@ -100,6 +101,7 @@ pub enum Message {
     SetServiceInstalled(bool),
     SetAutostart(bool),
     SetLightRenderer(bool),
+    SetNotifications(bool),
     SetAnimations(motion::Animations),
     /// An elevated `oxiwg-service` call finished.
     Elevated(Result<(), String>),
@@ -173,6 +175,8 @@ pub(crate) struct App {
     autostart: bool,
     /// Saved choice of the light (CPU) renderer; applies from the next start.
     light_renderer: bool,
+    /// Desktop notifications are on.
+    notifications: bool,
     /// Renderer this run actually asked for.
     light_now: bool,
     /// Last failed action, shown in the window until dismissed.
@@ -246,6 +250,7 @@ impl App {
             auto_started: false,
             autostart: autostart::is_enabled(),
             light_renderer: prefs::light_renderer(),
+            notifications: prefs::notifications(),
             light_now: std::env::var("ICED_BACKEND").is_ok_and(|b| b == "tiny-skia"),
             error: None,
             page: Page::default(),
@@ -329,6 +334,21 @@ impl App {
                 .collect(),
             service_up: self.service_error.is_none(),
         }
+    }
+
+    /// Shows a desktop notification, unless they are off or the window, which shows the same,
+    /// is in front.
+    fn notify(&self, n: Option<notify::Notification>) {
+        let Some(n) = n else { return };
+        if !self.notifications || (self.window.is_some() && self.focused) {
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(t) = &self.tray {
+            t.notify(&n);
+        }
+        #[cfg(not(windows))]
+        notify::show(n);
     }
 
     fn refresh_tray(&mut self) {
@@ -472,6 +492,7 @@ impl App {
             Message::Status(t) => {
                 self.end_finished_transition();
                 self.note_transition(&t);
+                self.notify(notify::changes(&self.tunnels, &t));
                 // A tunnel that came up (e.g. reconnecting by itself after a failed attempt)
                 // makes the failed attempt's error stale.
                 if t.iter().any(|n| {
@@ -544,6 +565,10 @@ impl App {
             }
             Message::Interfaces(i) => self.interfaces = i,
             Message::ServiceDown(e) => {
+                // The first time only, and not while the user is switching how it runs.
+                if self.service_error.is_none() && self.busy.is_none() {
+                    self.notify(notify::service_gone(&self.tunnels));
+                }
                 self.service_error = Some(e);
                 self.mode = None;
                 self.refresh_tray();
@@ -590,6 +615,12 @@ impl App {
                 }
                 self.light_renderer = prefs::light_renderer();
             }
+            Message::SetNotifications(on) => {
+                if let Err(e) = prefs::set_notifications(on) {
+                    self.error = Some(e);
+                }
+                self.notifications = prefs::notifications();
+            }
             Message::SaveDiagnostics => {
                 if !self.diag_running {
                     self.diag_running = true;
@@ -611,6 +642,7 @@ impl App {
                 {
                     self.usage.exporting = false;
                 }
+                self.notify(Some(notify::failed(&e)));
                 self.error = Some(e);
             }
             Message::DismissError => self.error = None,

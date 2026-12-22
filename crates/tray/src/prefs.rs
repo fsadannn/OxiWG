@@ -38,14 +38,13 @@ pub fn set_crash_seen(secs: u64) -> Result<(), String> {
         .map_err(|e| format!("can't save the setting in {}: {e}", dir.display()))
 }
 
-/// Whether the window draws on the CPU (tiny-skia) instead of the GPU.
-pub fn light_renderer() -> bool {
-    dir().is_some_and(|d| d.join(LIGHT_RENDERER).exists())
+fn flag(name: &str) -> bool {
+    dir().is_some_and(|d| d.join(name).exists())
 }
 
-pub fn set_light_renderer(on: bool) -> Result<(), String> {
+fn set_flag(name: &str, on: bool) -> Result<(), String> {
     let dir = dir().ok_or("no user config directory")?;
-    let path = dir.join(LIGHT_RENDERER);
+    let path = dir.join(name);
     let result = if on {
         std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, b""))
     } else {
@@ -55,6 +54,27 @@ pub fn set_light_renderer(on: bool) -> Result<(), String> {
         }
     };
     result.map_err(|e| format!("can't save the setting in {}: {e}", dir.display()))
+}
+
+/// Whether the window draws on the CPU (tiny-skia) instead of the GPU.
+pub fn light_renderer() -> bool {
+    flag(LIGHT_RENDERER)
+}
+
+pub fn set_light_renderer(on: bool) -> Result<(), String> {
+    set_flag(LIGHT_RENDERER, on)
+}
+
+/// Present when desktop notifications are off.
+const NO_NOTIFICATIONS: &str = "no-notifications";
+
+/// Whether desktop notifications are shown (the default).
+pub fn notifications() -> bool {
+    !flag(NO_NOTIFICATIONS)
+}
+
+pub fn set_notifications(on: bool) -> Result<(), String> {
+    set_flag(NO_NOTIFICATIONS, !on)
 }
 
 /// Holds the animation level ("full", "reduced" or "none"); missing means the default.

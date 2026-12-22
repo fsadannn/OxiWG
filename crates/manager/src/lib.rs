@@ -3,6 +3,7 @@
 //! Bring-up order: engine → firewall → addresses → pinned server route → routes → DNS.
 //! If a step fails, what was already applied is undone. Teardown runs in reverse order.
 
+mod endpoints;
 mod health;
 pub mod lan;
 mod plan;

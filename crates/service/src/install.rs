@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use oxiwg_ipc::transport::{connect, default_endpoint};
+use oxiwg_ipc::transport::{OWNER_OPTION, Owner, connect, default_endpoint};
 use oxiwg_ipc::{Request, Response, ServiceMode};
 use tracing::info;
 
@@ -45,10 +45,22 @@ fn stop_helper() -> Result<(), String> {
     Ok(())
 }
 
-pub fn install() -> Result<(), String> {
+/// `owner` (Windows): the only user, besides administrators, who may use the service; `None`
+/// keeps what an earlier registration said, or lets every interactive user in.
+pub fn install(owner: Option<Owner>) -> Result<(), String> {
     let exe = exe()?;
     stop_helper()?;
-    sys::install(&exe)?;
+    #[cfg(windows)]
+    sys::install(&exe, owner)?;
+    #[cfg(unix)]
+    {
+        if owner.is_some() {
+            return Err(format!(
+                "{OWNER_OPTION} is only for a helper: the service lets a group in"
+            ));
+        }
+        sys::install(&exe)?;
+    }
     info!(path = %exe.display(), "service installed and started");
     Ok(())
 }
@@ -68,11 +80,11 @@ pub fn stop() -> Result<(), String> {
 
 /// Starts `run --helper` in the background, detached from this process, so that turning the
 /// service off doesn't leave the tray without one (and without a second elevation prompt).
-pub fn spawn_helper(owner: Option<u32>) -> Result<(), String> {
+pub fn spawn_helper(owner: Option<Owner>) -> Result<(), String> {
     let mut cmd = Command::new(exe()?);
     cmd.args(["run", "--helper"]);
-    if let Some(uid) = owner {
-        cmd.args(["--owner-uid", &uid.to_string()]);
+    if let Some(user) = owner {
+        cmd.args([OWNER_OPTION, &user.to_string()]);
     }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())

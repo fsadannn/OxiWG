@@ -18,7 +18,8 @@ pub use icmp::ping as unix_ping;
 #[cfg(unix)]
 pub use system::unix_interfaces;
 pub use system::{
-    Dns, Firewall, FirewallPolicy, NetInterface, Platform, Route, RouteEntry, Routes, SystemResolver,
+    Dns, Firewall, FirewallPolicy, LOCAL_IPV6, NetInterface, Platform, Route, RouteEntry, Routes,
+    SystemResolver,
 };
 
 pub mod stub;

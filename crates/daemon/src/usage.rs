@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use oxiwg_ipc::LatencyProbe;
+use oxiwg_ipc::{Hop, HopResult, LatencyProbe};
 use serde_json::{Value, json};
 
 /// How often the active tunnel's usage is summarized.
@@ -19,18 +19,19 @@ pub struct Window {
     samples: Vec<Option<u32>>,
     /// The probe of the last sample (ICMP or TCP to a port).
     probe: Option<LatencyProbe>,
-    /// The same for the LAN's router, outside the tunnel, to tell Wi-Fi loss from loss on
-    /// the way to the server.
-    lan: Lan,
+    /// The same for the LAN's router and the VPN server, outside the tunnel, to tell Wi-Fi
+    /// loss from loss on the way to the server.
+    router: Section,
+    server: Section,
 }
 
-/// Probes of the LAN's router (the default gateway outside the tunnel).
+/// Probes of one section of the path.
 #[derive(Debug, Default)]
-struct Lan {
-    gateway: Option<IpAddr>,
+struct Section {
+    target: Option<IpAddr>,
     samples: Vec<Option<u32>>,
     probe: Option<LatencyProbe>,
-    /// Why the router was not probed (no gateway, the kill switch blocks the LAN).
+    /// Why it was not probed (the kill switch, no known address, it never answers).
     skipped: Option<&'static str>,
 }
 
@@ -52,6 +53,8 @@ pub struct Summary {
     pub latency: Value,
     /// The same for the LAN's router, plus `"gateway"`; or `{"skipped": why}`; or null.
     pub lan_latency: Value,
+    /// The same for the VPN server's public address, with `"server"`.
+    pub server_latency: Value,
 }
 
 /// `{"probe","samples","lost","loss_pct","min_ms","avg_ms","max_ms"}`, or null without samples.
@@ -90,16 +93,26 @@ impl Window {
         }
     }
 
-    /// One probe of the LAN's router: its round trip (`None`: lost) and how it was measured.
-    pub fn lan_latency(&mut self, gateway: IpAddr, rtt: Option<u32>, probe: LatencyProbe) {
-        self.lan.gateway = Some(gateway);
-        self.lan.samples.push(rtt);
-        self.lan.probe = Some(probe);
-    }
-
-    /// Notes that the router was not probed, and why.
-    pub fn lan_skipped(&mut self, why: &'static str) {
-        self.lan.skipped = Some(why);
+    /// One round of probes of a section of the path.
+    pub fn hop(&mut self, hop: Hop, round: &Result<crate::latency::HopRound, HopResult>) {
+        let section = match hop {
+            Hop::Router => &mut self.router,
+            Hop::Server => &mut self.server,
+        };
+        match round {
+            Ok(r) => {
+                section.target = r.tracker.target();
+                match r.sample {
+                    Some((rtt, probe)) => {
+                        section.samples.push(rtt);
+                        section.probe = Some(probe);
+                    }
+                    None => section.skipped = Some("it never answers"),
+                }
+            }
+            Err(HopResult::KillSwitch) => section.skipped = Some("the kill switch blocks it"),
+            Err(_) => section.skipped = Some("its address is not known"),
+        }
     }
 
     /// A new window from now, counting traffic from these counters.
@@ -109,7 +122,8 @@ impl Window {
             counters: Some((rx, tx)),
             samples: Vec::new(),
             probe: None,
-            lan: Lan::default(),
+            router: Section::default(),
+            server: Section::default(),
         }
     }
 
@@ -122,9 +136,9 @@ impl Window {
         let rx_bytes = rx.checked_sub(rx0).unwrap_or(rx);
         let tx_bytes = tx.checked_sub(tx0).unwrap_or(tx);
         let kbps = |b: u64| (b as f64 * 8.0 / 1000.0 / secs).round() as u64;
-        let lan_latency = match (stats(&self.lan.samples, self.lan.probe), self.lan.skipped) {
+        let section = |s: &Section, name: &str| match (stats(&s.samples, s.probe), s.skipped) {
             (Value::Object(mut m), _) => {
-                m.insert("gateway".into(), json!(self.lan.gateway.map(|g| g.to_string())));
+                m.insert(name.into(), json!(s.target.map(|t| t.to_string())));
                 Value::Object(m)
             }
             (_, Some(why)) => json!({ "skipped": why }),
@@ -136,7 +150,8 @@ impl Window {
             rx_kbit_s: kbps(rx_bytes),
             tx_kbit_s: kbps(tx_bytes),
             latency: stats(&self.samples, self.probe),
-            lan_latency,
+            lan_latency: section(&self.router, "gateway"),
+            server_latency: section(&self.server, "server"),
         };
         *self = Window::starting_at(rx, tx);
         summary
@@ -169,11 +184,21 @@ mod tests {
     }
 
     #[test]
-    fn summarizes_the_lan_router_apart() {
-        let gw: IpAddr = "192.168.1.1".parse().unwrap();
+    fn summarizes_the_sections_apart() {
+        use crate::latency::{HopRound, HopTracker};
+        let probe = LatencyProbe::Tcp(53);
+        let round = |rtt| {
+            let mut tracker = HopTracker::default();
+            tracker.plan("192.168.1.1".parse().unwrap(), &[probe]);
+            Ok(HopRound {
+                tracker,
+                sample: Some((rtt, probe)),
+            })
+        };
         let mut w = Window::starting_at(5000, 100);
-        w.lan_latency(gw, Some(3_000), LatencyProbe::Tcp(53));
-        w.lan_latency(gw, None, LatencyProbe::Tcp(53));
+        w.hop(Hop::Router, &round(Some(3_000)));
+        w.hop(Hop::Router, &round(None));
+        w.hop(Hop::Server, &Err(HopResult::KillSwitch));
         let s = w.take(6000, 100);
         // Counted from the counters it started at, not from zero.
         assert_eq!(s.rx_bytes, 1000);
@@ -181,11 +206,7 @@ mod tests {
         assert_eq!(s.lan_latency["gateway"], "192.168.1.1");
         assert_eq!(s.lan_latency["loss_pct"], 50);
         assert_eq!(s.lan_latency["min_ms"], 3.0);
-        w.lan_skipped("kill switch blocks the LAN");
-        assert_eq!(
-            w.take(6000, 100).lan_latency["skipped"],
-            "kill switch blocks the LAN"
-        );
+        assert_eq!(s.server_latency["skipped"], "the kill switch blocks it");
         assert!(w.take(6000, 100).lan_latency.is_null());
     }
 }

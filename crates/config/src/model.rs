@@ -21,6 +21,22 @@ impl TunnelConfig {
             .flat_map(|p| &p.allowed_ips)
             .any(|net| net.prefix_len() == 0)
     }
+
+    /// `true` if the tunnel carries all of IPv4 but not all of IPv6, so IPv6 traffic would go
+    /// around it. Halves (`0.0.0.0/1` and `128.0.0.0/1`) count as the whole.
+    pub fn leaves_ipv6_out(&self) -> bool {
+        let covers = |all: &str, halves: [&str; 2]| {
+            let has = |net: &str| {
+                let net: IpNet = net.parse().expect("valid constant");
+                self.peers
+                    .iter()
+                    .flat_map(|p| &p.allowed_ips)
+                    .any(|n| n.contains(&net))
+            };
+            has(all) || halves.into_iter().all(has)
+        };
+        covers("0.0.0.0/0", ["0.0.0.0/1", "128.0.0.0/1"]) && !covers("::/0", ["::/1", "8000::/1"])
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

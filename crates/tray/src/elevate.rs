@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+use oxiwg_ipc::transport::{OWNER_OPTION, current_user};
+
 /// `oxiwg-service` next to this program.
 pub fn service_exe() -> PathBuf {
     let name = format!("oxiwg-service{}", std::env::consts::EXE_SUFFIX);
@@ -16,36 +18,34 @@ pub fn service_exe() -> PathBuf {
         .unwrap_or_else(|| name.into())
 }
 
-/// Unix: tells the service which user may use its socket (this one).
-fn owner_args() -> Vec<String> {
-    #[cfg(unix)]
-    {
-        // SAFETY: getuid has no preconditions and can't fail.
-        #[allow(unsafe_code)]
-        let uid = unsafe { libc::getuid() };
-        vec!["--owner-uid".into(), uid.to_string()]
-    }
-    #[cfg(not(unix))]
-    Vec::new()
+/// Tells the service which user may use it (this one).
+fn owner_args() -> Result<Vec<String>, String> {
+    let user = current_user().map_err(|e| format!("can't tell which user this is: {e}"))?;
+    Ok(vec![OWNER_OPTION.into(), user.to_string()])
 }
 
 /// Starts the helper (`run --helper`) and returns once it is launched. The helper keeps
 /// running in the background until the tray quits.
 pub fn start_helper() -> Result<(), String> {
     let mut args = vec!["run".to_owned(), "--helper".to_owned()];
-    args.extend(owner_args());
+    args.extend(owner_args()?);
     sys::run(&args, false)
 }
 
 /// Installs the system service (stopping the helper), and waits until done.
 pub fn install_service() -> Result<(), String> {
-    sys::run(&["install".to_owned()], true)
+    let mut args = vec!["install".to_owned()];
+    // Unix lets the group in instead (see `oxiwg_ipc::transport`).
+    if cfg!(windows) {
+        args.extend(owner_args()?);
+    }
+    sys::run(&args, true)
 }
 
 /// Removes the system service and starts a helper in its place, and waits until done.
 pub fn uninstall_service() -> Result<(), String> {
     let mut args = vec!["uninstall".to_owned(), "--start-helper".to_owned()];
-    args.extend(owner_args());
+    args.extend(owner_args()?);
     sys::run(&args, true)
 }
 

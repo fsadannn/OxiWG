@@ -36,7 +36,7 @@ pub const PROTOCOL_VERSION: u16 = if cfg!(feature = "usage-log") {
 };
 
 /// Version of the messages every build has.
-const BASE_VERSION: u16 = 6;
+const BASE_VERSION: u16 = 7;
 
 /// Largest frame accepted, length field excluded. A diagnostics report is the biggest
 /// message, well under this.
@@ -257,6 +257,81 @@ pub struct TunnelStatus {
     /// Last latency measurement, while connected.
     #[serde(default)]
     pub latency: Option<Latency>,
+    /// The sections of the way to [`latency`](Self::latency)'s target, nearest first, while
+    /// connected: where packets get lost.
+    #[serde(default)]
+    pub path: Vec<HopLatency>,
+}
+
+/// A point on the way to the VPN server, probed outside the tunnel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Hop {
+    /// The local network's router: loss up to here is the Wi-Fi's (or the cable's).
+    Router,
+    /// The VPN server's public address: loss from the router up to here is the Internet
+    /// provider's, or the server's connection.
+    Server,
+}
+
+/// Round trip and loss up to a [`Hop`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HopLatency {
+    pub hop: Hop,
+    pub result: HopResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HopResult {
+    Measured {
+        target: String,
+        /// Latest round trip in microseconds; `None` once the last few probes were all lost.
+        rtt_us: Option<u32>,
+        /// Share of the recent probes that were lost, in percent.
+        loss_pct: u8,
+        probe: LatencyProbe,
+    },
+    /// It has not answered any kind of probe, which says nothing about loss: many routers
+    /// and servers ignore them.
+    NoAnswer { target: String },
+    /// The kill switch blocks probes outside the tunnel.
+    KillSwitch,
+    /// Its address isn't known (no default gateway, an endpoint that didn't resolve).
+    Unknown,
+}
+
+/// Where most of the loss through the tunnel comes from, when the probes can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LossOrigin {
+    LocalNetwork,
+    /// Between the router and the VPN server.
+    Internet,
+    /// The VPN server, or beyond it.
+    Server,
+}
+
+/// Compares the loss through the tunnel with the loss of each section. `None` with little
+/// loss, or when a section that would decide it wasn't measured.
+pub fn loss_origin(latency: &Latency, path: &[HopLatency]) -> Option<LossOrigin> {
+    const WORTH_NOTING: u8 = 10;
+    if latency.loss_pct < WORTH_NOTING {
+        return None;
+    }
+    let loss = |hop: Hop| {
+        path.iter().find(|h| h.hop == hop).and_then(|h| match h.result {
+            HopResult::Measured { loss_pct, .. } => Some(loss_pct),
+            _ => None,
+        })
+    };
+    // A section explains the loss if it loses at least half as much.
+    let explains = |l: u8| l >= latency.loss_pct.div_ceil(2);
+    match (loss(Hop::Router), loss(Hop::Server)) {
+        (Some(r), _) if explains(r) => Some(LossOrigin::LocalNetwork),
+        (Some(_), Some(s)) if explains(s) => Some(LossOrigin::Internet),
+        (_, Some(s)) if !explains(s) => Some(LossOrigin::Server),
+        _ => None,
+    }
 }
 
 /// A latency measurement through the tunnel.
@@ -482,6 +557,9 @@ pub struct TunnelSettings {
     /// Host to measure latency against while connected; `None`: chosen automatically (the
     /// tunnel's DNS server, else 1.1.1.1 for a full tunnel, else the first AllowedIPs host).
     pub latency_target: Option<String>,
+    /// Measure latency and packet loss while connected (a few small packets every 5 s, only
+    /// while a client is watching).
+    pub measure_latency: bool,
 }
 
 impl Default for TunnelSettings {
@@ -495,6 +573,7 @@ impl Default for TunnelSettings {
             auto_connect: false,
             allow_lan: false,
             latency_target: None,
+            measure_latency: true,
         }
     }
 }
@@ -623,6 +702,39 @@ impl Response {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn loss_origin_needs_the_section_that_decides() {
+        let origin = |tunnel: u8, router: Option<u8>, server: Option<u8>| {
+            let latency = Latency {
+                target: "1.1.1.1".into(),
+                auto: true,
+                rtt_us: Some(1),
+                loss_pct: tunnel,
+                probe: LatencyProbe::Icmp,
+                error: None,
+            };
+            let hop = |hop, loss: Option<u8>| HopLatency {
+                hop,
+                result: loss.map_or(HopResult::KillSwitch, |loss_pct| HopResult::Measured {
+                    target: "x".into(),
+                    rtt_us: Some(1),
+                    loss_pct,
+                    probe: LatencyProbe::Icmp,
+                }),
+            };
+            loss_origin(&latency, &[hop(Hop::Router, router), hop(Hop::Server, server)])
+        };
+        assert_eq!(origin(5, Some(5), Some(5)), None);
+        assert_eq!(origin(15, Some(10), Some(15)), Some(LossOrigin::LocalNetwork));
+        assert_eq!(origin(15, Some(0), Some(15)), Some(LossOrigin::Internet));
+        assert_eq!(origin(15, Some(0), Some(0)), Some(LossOrigin::Server));
+        assert_eq!(origin(15, None, Some(0)), Some(LossOrigin::Server));
+        // The router's part of the server's loss isn't known.
+        assert_eq!(origin(15, None, Some(15)), None);
+        assert_eq!(origin(15, Some(0), None), None);
+        assert_eq!(origin(15, None, None), None);
+    }
 
     #[test]
     fn round_trip() {

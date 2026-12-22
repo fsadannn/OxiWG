@@ -1,9 +1,8 @@
-use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 
 use ipnet::{IpNet, Ipv4Net, Ipv6Net};
 use oxiwg_config::{DnsSetting, TunnelConfig};
 use oxiwg_platform::{EthernetLink, Result, Route};
-use tracing::warn;
 
 /// What must be applied to the system for a tunnel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,23 +33,15 @@ fn split_default(net: IpNet) -> Vec<IpNet> {
     }
 }
 
-fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
-    match (host, port).to_socket_addrs() {
-        Ok(addrs) => addrs.collect(),
-        Err(e) => {
-            warn!(%host, error = %e, "could not resolve the endpoint to pin its route");
-            Vec::new()
-        }
-    }
-}
-
-/// Computes the plan. `physical_route_to` gives the current route to an IP over the physical
+/// Computes the plan. `endpoints` are the peers' addresses, already resolved (see
+/// [`crate::endpoints`]). `physical_route_to` gives the current route to an IP over the physical
 /// network (queried before bringing the tunnel up, while none of our routes exist yet).
 ///
 /// With an Ethernet (TAP) `link`, routes go through its virtual gateway instead of being
 /// on-link, and the adapter gets the link's addresses.
 pub fn plan(
     config: &TunnelConfig,
+    endpoints: &[SocketAddr],
     interface_index: u64,
     link: Option<&EthernetLink>,
     mut physical_route_to: impl FnMut(IpAddr) -> Result<Route>,
@@ -81,29 +72,19 @@ pub fn plan(
     }
 
     let mut pinned: Vec<Route> = Vec::new();
-    let mut endpoints: Vec<SocketAddr> = Vec::new();
-    for ep in config.peers.iter().filter_map(|p| p.endpoint.as_ref()) {
-        let addrs = ep
-            .ip()
-            .map(|ip| vec![SocketAddr::new(ip, ep.port)])
-            .unwrap_or_else(|| resolve(&ep.host, ep.port));
-        for addr in addrs {
-            if !endpoints.contains(&addr) {
-                endpoints.push(addr);
-            }
-            let ip = addr.ip();
-            // The route only needs pinning if some tunnel route would capture the endpoint.
-            if !routes.iter().any(|r| r.destination.contains(&ip)) {
-                continue;
-            }
-            let via = physical_route_to(ip)?;
-            let dest = IpNet::from(ip);
-            if !pinned.iter().any(|r| r.destination == dest) {
-                pinned.push(Route {
-                    destination: dest,
-                    ..via
-                });
-            }
+    for addr in endpoints {
+        let ip = addr.ip();
+        // The route only needs pinning if some tunnel route would capture the endpoint.
+        if !routes.iter().any(|r| r.destination.contains(&ip)) {
+            continue;
+        }
+        let via = physical_route_to(ip)?;
+        let dest = IpNet::from(ip);
+        if !pinned.iter().any(|r| r.destination == dest) {
+            pinned.push(Route {
+                destination: dest,
+                ..via
+            });
         }
     }
 
@@ -112,7 +93,7 @@ pub fn plan(
         pinned,
         routes,
         dns: config.interface.dns.clone(),
-        endpoints,
+        endpoints: endpoints.to_vec(),
     })
 }
 
@@ -121,6 +102,11 @@ mod tests {
     use super::*;
 
     const KEY: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
+    fn endpoints(cfg: &TunnelConfig) -> Vec<SocketAddr> {
+        let eps = cfg.peers.iter().filter_map(|p| p.endpoint.as_ref());
+        eps.map(|e| SocketAddr::new(e.ip().unwrap(), e.port)).collect()
+    }
 
     fn physical(ip: IpAddr) -> Result<Route> {
         Ok(Route {
@@ -139,7 +125,7 @@ mod tests {
         )
         .parse()
         .unwrap();
-        let p = plan(&cfg, 9, None, physical).unwrap();
+        let p = plan(&cfg, &endpoints(&cfg), 9, None, physical).unwrap();
         let dests: Vec<String> = p.routes.iter().map(|r| r.destination.to_string()).collect();
         assert_eq!(dests, ["0.0.0.0/1", "128.0.0.0/1", "::/1", "8000::/1"]);
         assert!(
@@ -161,7 +147,10 @@ mod tests {
         )
         .parse()
         .unwrap();
-        let p = plan(&cfg, 9, None, |_| panic!("should not query the physical network")).unwrap();
+        let p = plan(&cfg, &endpoints(&cfg), 9, None, |_| {
+            panic!("should not query the physical network")
+        })
+        .unwrap();
         assert_eq!(p.routes.len(), 2);
         assert!(p.pinned.is_empty());
     }
@@ -174,7 +163,7 @@ mod tests {
         )
         .parse()
         .unwrap();
-        let p = plan(&cfg, 1, None, physical).unwrap();
+        let p = plan(&cfg, &endpoints(&cfg), 1, None, physical).unwrap();
         assert_eq!(p.routes.len(), 1);
         assert_eq!(p.routes[0].destination.to_string(), "10.1.0.0/16");
     }
@@ -192,7 +181,7 @@ mod tests {
             gateway_v4: Some("10.0.0.1".parse().unwrap()),
             gateway_v6: None,
         };
-        let p = plan(&cfg, 9, Some(&link), physical).unwrap();
+        let p = plan(&cfg, &endpoints(&cfg), 9, Some(&link), physical).unwrap();
         assert_eq!(p.addresses, link.addresses);
         let routes: Vec<(String, Option<IpAddr>)> = p
             .routes

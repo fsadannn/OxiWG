@@ -52,12 +52,20 @@ pub struct FirewallPolicy {
     /// Kill switch: remote networks allowed outside the tunnel too (the local network, when
     /// the tunnel's "allow LAN" option is on).
     pub allowed_networks: Vec<IpNet>,
+    /// The tunnel carries all of IPv4 but not IPv6: block IPv6 outside it, or programs would
+    /// quietly use it instead of the tunnel. The local network ([`LOCAL_IPV6`]), the allowed
+    /// adapters and the endpoints stay reachable. The kill switch already covers this.
+    pub block_ipv6: bool,
 }
+
+/// IPv6 ranges that never leave the local network: unique local, link-local (which neighbor
+/// discovery and DHCPv6 also need) and multicast.
+pub const LOCAL_IPV6: [&str; 3] = ["fc00::/7", "fe80::/10", "ff00::/8"];
 
 impl FirewallPolicy {
     /// `true` if the policy blocks nothing and no rules need installing.
     pub fn is_noop(&self) -> bool {
-        !self.kill_switch && self.dns_servers.is_none()
+        !self.kill_switch && self.dns_servers.is_none() && !self.block_ipv6
     }
 }
 
@@ -164,6 +172,11 @@ pub trait Platform: Send + Sync {
     fn ping(&self, target: IpAddr, timeout: std::time::Duration) -> Result<std::time::Duration> {
         let _ = (target, timeout);
         Err(crate::PlatformError::NotImplemented("ping"))
+    }
+    /// Time to open a TCP connection to `target`; the latency probe for what doesn't answer
+    /// [`ping`](Self::ping). A refused connection is an error of kind `ConnectionRefused`.
+    fn tcp_connect(&self, target: SocketAddr, timeout: std::time::Duration) -> std::io::Result<()> {
+        std::net::TcpStream::connect_timeout(&target, timeout).map(drop)
     }
 }
 
