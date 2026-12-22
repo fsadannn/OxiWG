@@ -5,6 +5,8 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-22
+
 ### Added
 
 - **Packet loss by section.** While the window is open, it shows where packets get lost: up to your
@@ -56,5 +58,6 @@ it from source; macOS is still being tested.
 - **Command line:** `oxiwg` does everything the window does.
 - **Windows setup program** that installs, updates and uninstalls OxiWG.
 
-[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.2...main
+[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.3...main
+[0.1.3]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.3
 [0.1.2]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.2
