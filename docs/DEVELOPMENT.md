@@ -223,7 +223,9 @@ How it behaves:
   no; silent: no) before deleting `%ProgramData%\OxiWG` and `%APPDATA%\OxiWG`.
 - The installer is not code-signed, so SmartScreen warns about an unknown publisher.
 
-**Releasing a version.** Bump `version` in `[workspace.package]` (`Cargo.toml`) and merge it; then run
+**Releasing a version.** Bump `version` in `[workspace.package]` (`Cargo.toml`), turn _Unreleased_ in
+[`CHANGELOG.md`](../CHANGELOG.md) into that version with its date (and update the links at the end of the
+file), and merge it; then run
 the _Release build_ workflow with **release_tag** `v<version>`. The workflow refuses a tag that doesn't
 match the version, because the installer decides between upgrade and downgrade by that version.
 
