@@ -10,8 +10,8 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use oxiwg_ipc::{
-    HistoryEntry, Latency, LatencyProbe, Outcome as EndReason, PROTOCOL_VERSION, Request, Response,
-    TunnelSettings, TunnelState, TunnelStatus, TunnelSummary,
+    HistoryEntry, Hop, HopLatency, HopResult, Latency, LatencyProbe, Outcome as EndReason, PROTOCOL_VERSION,
+    Request, Response, TunnelSettings, TunnelState, TunnelStatus, TunnelSummary,
 };
 use oxiwg_manager::{Health, SessionOptions, TunnelSession, backoff};
 use oxiwg_platform::{Engine, Platform, PlatformError};
@@ -19,6 +19,8 @@ use tracing::{debug, info, warn};
 
 use crate::Store;
 use crate::history::History;
+use crate::latency::{HopRound, HopTracker, ROUTER_PROBES, SERVER_PROBES, probe_hop};
+use crate::silence::{Change, Silence};
 
 /// How often the active tunnel's latency is measured.
 pub const PING_INTERVAL: Duration = Duration::from_secs(5);
@@ -35,6 +37,9 @@ const WAIT_CHANGE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often the active tunnel's handshake is checked.
 pub const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 
+/// How often the LAN's router is looked up: the machine may move to another network.
+const GATEWAY_LOOKUP: Duration = Duration::from_secs(30);
+
 struct Active {
     name: String,
     settings: TunnelSettings,
@@ -48,6 +53,12 @@ struct Active {
     reconnects: u32,
     latency: Option<Latency>,
     probes: crate::latency::Tracker,
+    /// The sections of the path, as shown, and what their probes remember.
+    path: Vec<HopLatency>,
+    router: HopTracker,
+    server: HopTracker,
+    /// Watching for a handshake after the last one went stale.
+    silence: Option<Silence>,
     next_ping: Instant,
     /// What the next usage summary covers.
     #[cfg(feature = "usage-log")]
@@ -83,24 +94,8 @@ pub struct Daemon {
     /// summaries stop while it sleeps).
     #[cfg(feature = "usage-log")]
     last_summary: Mutex<Option<SystemTime>>,
-    /// The LAN's router, probed outside the tunnel.
-    #[cfg(feature = "usage-log")]
-    lan: Mutex<LanProbe>,
-}
-
-/// Usage-log build: what the LAN router's probe remembers between rounds.
-#[cfg(feature = "usage-log")]
-#[derive(Debug, Default)]
-struct LanProbe {
-    /// The default gateway outside the tunnel; `None` before the first lookup.
-    gateway: Option<Option<IpAddr>>,
-    /// When the gateway was last looked up.
-    looked_up: Option<Instant>,
-    /// The probe that answered last time.
-    last: Option<LatencyProbe>,
-    /// Rounds in a row with no answer, to probe less often a router that never answers.
-    failures: u32,
-    round: u32,
+    /// The LAN's router (the default gateway outside the tunnel) and when it was looked up.
+    gateway: Mutex<Option<(Instant, Option<IpAddr>)>>,
 }
 
 impl std::fmt::Debug for Daemon {
@@ -139,7 +134,23 @@ fn changed_settings(a: &TunnelSettings, b: &TunnelSettings) -> Vec<&'static str>
     check("auto_connect", a.auto_connect != b.auto_connect);
     check("allow_lan", a.allow_lan != b.allow_lan);
     check("latency_target", a.latency_target != b.latency_target);
+    check("measure_latency", a.measure_latency != b.measure_latency);
     out
+}
+
+/// Bytes sent over all peers.
+fn sent(session: &TunnelSession) -> u64 {
+    session
+        .stats()
+        .map_or(0, |s| s.peers.iter().map(|p| p.tx_bytes).sum())
+}
+
+/// Starts watching for a new handshake, unless it already is. `wall`: just before a rebuild.
+fn watch_silence(a: &mut Active, now: Instant, wall: SystemTime) {
+    if a.silence.is_none() {
+        let keepalive = a.session.has_keepalive();
+        a.silence = Some(Silence::new(now, wall, sent(&a.session), keepalive, false));
+    }
 }
 
 impl Daemon {
@@ -159,8 +170,7 @@ impl Daemon {
             adapters: Mutex::new(None),
             #[cfg(feature = "usage-log")]
             last_summary: Mutex::new(None),
-            #[cfg(feature = "usage-log")]
-            lan: Mutex::new(LanProbe::default()),
+            gateway: Mutex::new(None),
         }
     }
 
@@ -302,6 +312,10 @@ impl Daemon {
             tunnels.push(TunnelStatus {
                 state: match active {
                     Some(a) if a.reconnecting => TunnelState::Reconnecting,
+                    // Rebuilt, but the server isn't answering yet.
+                    Some(a) if a.settings.reconnect && a.silence.is_some_and(|s| s.dead) => {
+                        TunnelState::Reconnecting
+                    }
                     Some(_) => TunnelState::Connected,
                     None => TunnelState::Disconnected,
                 },
@@ -309,6 +323,7 @@ impl Daemon {
                 error: state.errors.get(&name).cloned(),
                 connected_since: active.map(|a| a.since),
                 latency: active.and_then(|a| a.latency.clone()),
+                path: active.map(|a| a.path.clone()).unwrap_or_default(),
                 summary: self.summary(&name),
                 settings,
                 name,
@@ -442,6 +457,13 @@ impl Daemon {
             a.probes = crate::latency::Tracker::default();
             a.next_ping = Instant::now();
         }
+        if !settings.measure_latency {
+            a.latency = None;
+            a.probes = crate::latency::Tracker::default();
+            a.path.clear();
+            a.router = HopTracker::default();
+            a.server = HopTracker::default();
+        }
         // Another engine needs a new session; everything else applies to the one that is up,
         // so changing a setting never needs a manual reconnect.
         if settings.engine.is_some_and(|e| e != a.session.engine()) {
@@ -529,6 +551,10 @@ impl Daemon {
                         reconnects: 0,
                         latency: None,
                         probes: crate::latency::Tracker::default(),
+                        path: Vec::new(),
+                        router: HopTracker::default(),
+                        server: HopTracker::default(),
+                        silence: None,
                         next_ping: Instant::now(),
                         #[cfg(feature = "usage-log")]
                         usage: crate::usage::Window::default(),
@@ -631,7 +657,8 @@ impl Daemon {
     /// Health check of the active tunnel; call every few seconds. Does nothing until the
     /// tunnel's next check is due.
     pub fn tick(&self, now: Instant) {
-        if self.tick_inner(now) {
+        // Both, whatever the first says.
+        if self.tick_inner(now) | self.check_silence(now) {
             self.bump();
         }
     }
@@ -644,6 +671,7 @@ impl Daemon {
             return false;
         };
         let before = (a.reconnecting, a.reconnects, errors.get(&a.name).cloned());
+        let wall = SystemTime::now();
         let result = if a.reconnecting {
             a.session.reconnect().map(|()| Health::Healthy)
         } else {
@@ -655,6 +683,7 @@ impl Daemon {
                 oxiwg_reports::usage!("handshake_stale", {
                     "tunnel": &a.name, "age_s": age.as_secs(), "reconnect": false,
                 });
+                watch_silence(a, now, wall);
                 a.next_check = now + HEALTH_INTERVAL;
             }
             Ok(health) => {
@@ -664,11 +693,15 @@ impl Daemon {
                     oxiwg_reports::usage!("reconnect", {
                         "tunnel": &a.name, "cause": "retry", "attempt": a.attempt, "ok": true,
                     });
+                    // With keepalives it is only back once the server answers.
+                    let keepalive = a.session.has_keepalive();
+                    a.silence = Some(Silence::new(now, wall, sent(&a.session), keepalive, keepalive));
                 } else if let Health::Stale { age } = health {
                     // check_health reconnected it.
                     oxiwg_reports::usage!("reconnect", {
                         "tunnel": &a.name, "cause": "stale_handshake", "age_s": age.as_secs(), "ok": true,
                     });
+                    watch_silence(a, now, wall);
                 }
                 errors.remove(&a.name);
                 a.reconnecting = false;
@@ -694,15 +727,57 @@ impl Daemon {
         before != (a.reconnecting, a.reconnects, errors.get(&a.name).cloned())
     }
 
-    /// Whether latency should be measured now: a tunnel is up and a client is watching.
+    /// Follows up a stale handshake; `true` if what a client shows changed.
+    fn check_silence(&self, now: Instant) -> bool {
+        let mut state = self.lock();
+        let State { active, errors } = &mut *state;
+        let Some(a) = active.as_mut().filter(|a| !a.reconnecting) else {
+            return false;
+        };
+        let Some(silence) = a.silence.as_mut() else {
+            return false;
+        };
+        let handshake = a.session.stats().ok().and_then(|s| s.last_handshake());
+        let change = silence.check(now, handshake, sent(&a.session));
+        match change {
+            None => return false,
+            Some(Change::Died) => {
+                warn!(name = %a.name, "the server is not answering");
+                oxiwg_reports::usage!("server_silent", { "tunnel": &a.name });
+                // With automatic reconnect the state says it.
+                if !a.settings.reconnect {
+                    errors.insert(a.name.clone(), "the server is not answering".into());
+                }
+            }
+            Some(Change::Answered { was_dead }) => {
+                a.silence = None;
+                if !was_dead {
+                    return false;
+                }
+                info!(name = %a.name, "the server answers again");
+                oxiwg_reports::usage!("server_back", { "tunnel": &a.name });
+                errors.remove(&a.name);
+            }
+        }
+        true
+    }
+
+    /// Whether latency should be measured now: a tunnel that wants it is up and a client is
+    /// watching.
     pub fn latency_wanted(&self, now: Instant) -> bool {
+        let up = || {
+            self.lock()
+                .active
+                .as_ref()
+                .is_some_and(|a| a.settings.measure_latency)
+        };
         // The usage log summarizes latency every minute, watched or not.
         #[cfg(feature = "usage-log")]
         if oxiwg_reports::usage::enabled() {
-            return self.lock().active.is_some();
+            return up();
         }
         let seen = *self.status_seen.lock().unwrap_or_else(|e| e.into_inner());
-        seen.is_some_and(|t| now.saturating_duration_since(t) < LATENCY_WATCH) && self.lock().active.is_some()
+        seen.is_some_and(|t| now.saturating_duration_since(t) < LATENCY_WATCH) && up()
     }
 
     /// Measures the active tunnel's latency when due (every [`PING_INTERVAL`]). Call from the
@@ -711,7 +786,7 @@ impl Daemon {
         if !self.latency_wanted(now) {
             return;
         }
-        let (name, setting, last_probe, _lan_blocked) = {
+        let (name, setting, last_probe, blocked, server, trackers) = {
             let state = self.lock();
             let Some(a) = state
                 .active
@@ -722,50 +797,96 @@ impl Daemon {
             };
             // The probe that answered last time, for the same target.
             let last_probe = a.latency.as_ref().filter(|l| l.rtt_us.is_some()).map(|l| l.probe);
-            // The kill switch blocks everything outside the tunnel, the router included,
-            // unless the LAN is allowed.
-            #[cfg(feature = "usage-log")]
-            let lan_blocked = a.session.dns_view().kill_switch && !a.settings.allow_lan;
-            #[cfg(not(feature = "usage-log"))]
-            let lan_blocked = false;
+            // The kill switch blocks everything outside the tunnel; the router only unless
+            // the LAN is allowed.
+            let kill_switch = a.session.dns_view().kill_switch;
             (
                 a.name.clone(),
                 a.settings.latency_target.clone(),
                 last_probe,
-                lan_blocked,
+                (kill_switch && !a.settings.allow_lan, kill_switch),
+                a.session.server(),
+                (a.router.clone(), a.server.clone()),
             )
         };
         let auto = setting.as_deref().is_none_or(|t| t.trim().is_empty());
         let summary = self.summary(&name);
-        let target = if auto {
-            summary.as_ref().and_then(crate::latency::auto_target)
-        } else {
-            setting.as_deref().and_then(crate::latency::resolve)
-        };
-        let probe = target.map(|ip| {
-            let is_dns = summary
-                .as_ref()
-                .is_some_and(|s| s.dns.iter().any(|d| d.parse::<IpAddr>() == Ok(ip)));
-            self.measure(ip, auto, is_dns, last_probe)
+        // All at the same time, so they see the same network.
+        let (probe, router, server) = std::thread::scope(|s| {
+            let platform = self.platform.as_ref();
+            let hop = |blocked: bool, tracker, target: Option<IpAddr>, kinds| {
+                if blocked {
+                    return Err(HopResult::KillSwitch);
+                }
+                let target = target.ok_or(HopResult::Unknown)?;
+                Ok(probe_hop(platform, tracker, target, kinds))
+            };
+            let router = s.spawn(move || {
+                let gateway = (!blocked.0).then(|| self.lan_gateway()).flatten();
+                hop(blocked.0, trackers.0, gateway, &ROUTER_PROBES)
+            });
+            let server = s.spawn(move || hop(blocked.1, trackers.1, server, &SERVER_PROBES));
+            let target = if auto {
+                summary.as_ref().and_then(crate::latency::auto_target)
+            } else {
+                setting.as_deref().and_then(crate::latency::resolve)
+            };
+            let probe = target.map(|ip| {
+                let is_dns = summary
+                    .as_ref()
+                    .is_some_and(|s| s.dns.iter().any(|d| d.parse::<IpAddr>() == Ok(ip)));
+                self.measure(ip, auto, is_dns, last_probe)
+            });
+            let join = |h: std::thread::ScopedJoinHandle<'_, _>| h.join().unwrap_or(Err(HopResult::Unknown));
+            (probe, join(router), join(server))
         });
-        #[cfg(feature = "usage-log")]
-        let lan = oxiwg_reports::usage::enabled().then(|| self.probe_lan(_lan_blocked));
         let mut state = self.lock();
-        if let Some(a) = state.active.as_mut().filter(|a| a.name == name) {
+        if let Some(a) = state
+            .active
+            .as_mut()
+            .filter(|a| a.name == name && a.settings.measure_latency)
+        {
             let recorded = probe.map(|p| a.probes.record(p));
             #[cfg(feature = "usage-log")]
             if oxiwg_reports::usage::enabled() {
                 a.usage
                     .latency(recorded.as_ref().map(|(l, sample)| (*sample, l.probe)));
-                match lan {
-                    Some(Ok(Some((gateway, rtt, probe)))) => a.usage.lan_latency(gateway, rtt, probe),
-                    Some(Err(why)) => a.usage.lan_skipped(why),
-                    _ => {}
-                }
+                a.usage.hop(Hop::Router, &router);
+                a.usage.hop(Hop::Server, &server);
             }
             a.latency = recorded.map(|(l, _)| l);
+            a.path.clear();
+            for (hop, round, tracker) in [
+                (Hop::Router, router, &mut a.router),
+                (Hop::Server, server, &mut a.server),
+            ] {
+                let result = match round {
+                    Ok(HopRound { tracker: t, .. }) => {
+                        *tracker = t;
+                        tracker.result()
+                    }
+                    Err(why) => {
+                        *tracker = HopTracker::default();
+                        why
+                    }
+                };
+                a.path.push(HopLatency { hop, result });
+            }
             a.next_ping = Instant::now() + PING_INTERVAL;
         }
+    }
+
+    /// The LAN's router, looked up again every [`GATEWAY_LOOKUP`].
+    fn lan_gateway(&self) -> Option<IpAddr> {
+        let mut cached = self.gateway.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, gateway)) = *cached
+            && at.elapsed() < GATEWAY_LOOKUP
+        {
+            return gateway;
+        }
+        let gateway = self.platform.route_table().ok().and_then(|t| default_gateway(&t));
+        *cached = Some((Instant::now(), gateway));
+        gateway
     }
 
     /// One latency measurement to `ip`: the probes of [`crate::latency::probe_order`] in turn,
@@ -782,7 +903,8 @@ impl Daemon {
             let rtt = match probe {
                 LatencyProbe::Icmp => self.platform.ping(ip, PING_TIMEOUT).map_err(|e| e.to_string()),
                 LatencyProbe::Tcp(port) => {
-                    crate::latency::tcp_rtt(ip, port, PING_TIMEOUT).map_err(|e| e.to_string())
+                    crate::latency::tcp_rtt(self.platform.as_ref(), ip, port, PING_TIMEOUT)
+                        .map_err(|e| e.to_string())
                 }
             };
             match rtt {
@@ -885,6 +1007,7 @@ impl Daemon {
             "tx_kbit_s": summary.tx_kbit_s,
             "latency": summary.latency,
             "lan_latency": summary.lan_latency,
+            "server_latency": summary.server_latency,
             "handshake_age_s": handshake_age,
         });
     }
@@ -919,61 +1042,6 @@ impl Daemon {
         });
     }
 
-    /// One probe of the LAN's router (the default gateway outside the tunnel), so the usage
-    /// log can tell Wi-Fi loss from loss further away. `Ok(None)` when this round skips it.
-    fn probe_lan(&self, blocked: bool) -> Result<Option<LanSample>, &'static str> {
-        if blocked {
-            return Err("the kill switch blocks the LAN");
-        }
-        let (gateway, last) = {
-            let mut lan = self.lan.lock().unwrap_or_else(|e| e.into_inner());
-            let stale = lan
-                .looked_up
-                .is_none_or(|t| t.elapsed() >= crate::USAGE_SUMMARY_INTERVAL);
-            if lan.gateway.is_none() || stale {
-                lan.gateway = Some(self.platform.route_table().ok().and_then(|t| lan_gateway(&t)));
-                lan.looked_up = Some(Instant::now());
-            }
-            lan.round = lan.round.wrapping_add(1);
-            // A router that never answers is tried every sixth round only.
-            if lan.failures >= 3 && lan.round % 6 != 0 {
-                return Ok(None);
-            }
-            (lan.gateway.flatten(), lan.last)
-        };
-        let Some(gateway) = gateway else {
-            return Err("no default gateway outside the tunnel");
-        };
-        let mut order = vec![LatencyProbe::Tcp(53), LatencyProbe::Tcp(80), LatencyProbe::Icmp];
-        if let Some(i) = last.and_then(|l| order.iter().position(|p| *p == l)) {
-            let l = order.remove(i);
-            order.insert(0, l);
-        }
-        let mut answer = None;
-        for probe in &order {
-            let rtt = match *probe {
-                LatencyProbe::Icmp => self.platform.ping(gateway, LAN_TIMEOUT).ok(),
-                LatencyProbe::Tcp(port) => crate::latency::tcp_rtt(gateway, port, LAN_TIMEOUT).ok(),
-            };
-            if let Some(d) = rtt {
-                answer = Some((*probe, u32::try_from(d.as_micros()).unwrap_or(u32::MAX)));
-                break;
-            }
-        }
-        let mut lan = self.lan.lock().unwrap_or_else(|e| e.into_inner());
-        Ok(Some(match answer {
-            Some((probe, us)) => {
-                lan.last = Some(probe);
-                lan.failures = 0;
-                (gateway, Some(us), probe)
-            }
-            None => {
-                lan.failures = lan.failures.saturating_add(1);
-                (gateway, None, last.unwrap_or(order[0]))
-            }
-        }))
-    }
-
     /// Every stored tunnel's `.conf` text (with keys: the caller anonymizes it).
     pub fn stored_confs(&self) -> Vec<(String, String)> {
         self.store
@@ -984,16 +1052,6 @@ impl Daemon {
             .collect()
     }
 }
-
-/// Usage-log build: one probe of the LAN's router: the router, its round trip in µs (`None`:
-/// lost) and the probe used.
-#[cfg(feature = "usage-log")]
-type LanSample = (IpAddr, Option<u32>, LatencyProbe);
-
-/// Usage-log build: how long a probe of the LAN's router may take. Well under a TCP
-/// retransmission, so a lost SYN counts as lost.
-#[cfg(feature = "usage-log")]
-const LAN_TIMEOUT: Duration = Duration::from_millis(800);
 
 /// Bytes received and sent over all peers.
 #[cfg(feature = "usage-log")]
@@ -1010,8 +1068,7 @@ fn traffic(session: &TunnelSession) -> (u64, u64) {
 
 /// The IPv4 default route's next hop with the lowest metric: the LAN's router. The tunnel's
 /// own routes are on-link (Kernel, Userspace) or narrower than `/0` (TAP), so they never match.
-#[cfg(feature = "usage-log")]
-fn lan_gateway(table: &[oxiwg_platform::RouteEntry]) -> Option<IpAddr> {
+fn default_gateway(table: &[oxiwg_platform::RouteEntry]) -> Option<IpAddr> {
     table
         .iter()
         .filter(|r| r.destination == "0.0.0.0/0" && r.table.as_deref().is_none_or(|t| t == "main"))
@@ -1023,9 +1080,9 @@ fn lan_gateway(table: &[oxiwg_platform::RouteEntry]) -> Option<IpAddr> {
         .map(|(_, gw)| gw)
 }
 
-#[cfg(all(test, feature = "usage-log"))]
-mod lan_tests {
-    use super::lan_gateway;
+#[cfg(test)]
+mod gateway_tests {
+    use super::default_gateway;
     use oxiwg_platform::RouteEntry;
 
     fn route(dest: &str, gw: Option<&str>, metric: u32, table: Option<&str>) -> RouteEntry {
@@ -1050,8 +1107,8 @@ mod lan_tests {
             // Linux policy routing table of a VPN.
             route("0.0.0.0/0", Some("10.9.9.9"), 1, Some("51820")),
         ];
-        assert_eq!(lan_gateway(&table), Some("192.168.1.1".parse().unwrap()));
-        assert_eq!(lan_gateway(&table[..2]), None);
+        assert_eq!(default_gateway(&table), Some("192.168.1.1".parse().unwrap()));
+        assert_eq!(default_gateway(&table[..2]), None);
     }
 }
 

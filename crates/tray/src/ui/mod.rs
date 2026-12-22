@@ -21,7 +21,7 @@ use iced::widget::{
     toggler,
 };
 use iced::{Alignment, Color, Element, Fill, Padding, window};
-use oxiwg_ipc::{ServiceMode, TunnelSettings, TunnelState, TunnelStatus};
+use oxiwg_ipc::{Hop, HopResult, LossOrigin, ServiceMode, TunnelSettings, TunnelState, TunnelStatus};
 use oxiwg_platform::{Engine, NetInterface};
 
 use crate::{App, Message};
@@ -586,6 +586,7 @@ fn detail(app: &App) -> Element<'_, Message> {
         .push(hero(app, t))
         .push(action(t))
         .push(stats(app, t))
+        .push(path_card(t))
         .push(meta(t))
         .push(addresses(app, t))
         .push(speed(app, t))
@@ -769,6 +770,7 @@ fn stats<'a>(app: &'a App, t: &'a TunnelStatus) -> Element<'a, Message> {
             AMBER,
             "LATENCY",
             match (live, &t.latency) {
+                _ if !t.settings.measure_latency => "off".into(),
                 (true, Some(l)) => l.rtt_us.map_or("no reply".into(), latency_text),
                 (true, None) if handshake.is_none() => "waiting".into(),
                 (true, None) => "…".into(),
@@ -797,6 +799,91 @@ fn stats<'a>(app: &'a App, t: &'a TunnelStatus) -> Element<'a, Message> {
     ]
     .spacing(14)
     .into()
+}
+
+/// Loss of each section of the way out: the router, the server and the tunnel.
+fn path_card(t: &TunnelStatus) -> Option<Element<'_, Message>> {
+    let l = t.latency.as_ref().filter(|_| !t.path.is_empty())?;
+    // Hosts may answer only some probes. If the tunnel, which goes through both, loses
+    // nothing, neither does the way.
+    let tunnel_fine = l.loss_pct <= 2;
+    let color = |loss: u8| match loss {
+        0..=2 => GREEN,
+        _ if tunnel_fine => MUTED,
+        3..=9 => AMBER,
+        _ => RED,
+    };
+    let section = |label: &'static str, value: String, c: Color, sub: String| {
+        column![
+            text(label).size(12).color(MUTED),
+            text(value).size(18).font(SEMIBOLD).color(c),
+            text(sub).size(11).font(MONO).color(DIM),
+        ]
+        .spacing(4)
+        .width(Fill)
+    };
+    let measured = |label, loss: u8, rtt: Option<u32>, target: &str| {
+        let rtt = rtt.map_or("no reply".into(), latency_text);
+        section(
+            label,
+            format!("{loss}% lost"),
+            color(loss),
+            format!("{rtt} · {target}"),
+        )
+    };
+    let mut sections = row![].spacing(14);
+    for h in &t.path {
+        let label = match h.hop {
+            Hop::Router => "Your router",
+            Hop::Server => "VPN server",
+        };
+        sections = sections.push(match &h.result {
+            HopResult::Measured {
+                target,
+                rtt_us,
+                loss_pct,
+                ..
+            } => measured(label, *loss_pct, *rtt_us, target),
+            HopResult::NoAnswer { target } => {
+                section(label, "—".into(), DIM, format!("ignores probes · {target}"))
+            }
+            HopResult::KillSwitch => section(label, "—".into(), DIM, "blocked by the kill switch".into()),
+            HopResult::Unknown => section(label, "—".into(), DIM, "address not known".into()),
+        });
+    }
+    sections = sections.push(measured("Through the tunnel", l.loss_pct, l.rtt_us, &l.target));
+    let hint = oxiwg_ipc::loss_origin(l, &t.path).map(|o| {
+        text(match o {
+            LossOrigin::LocalNetwork => "Packets are getting lost in your own network, probably the Wi-Fi.",
+            LossOrigin::Internet => {
+                "Packets are getting lost between your router and the VPN server: your Internet \
+                 connection, or the server's."
+            }
+            LossOrigin::Server => {
+                "The way to the VPN server is fine: packets are getting lost there or beyond."
+            }
+        })
+        .size(12)
+        .color(AMBER)
+    });
+    let skipped = t
+        .path
+        .iter()
+        .any(|h| matches!(h.result, HopResult::Measured { loss_pct: 10.., .. }));
+    let hint = hint.or_else(|| {
+        (tunnel_fine && skipped).then(|| {
+            text("Your traffic isn't losing packets: the router or the server just skips some probes.")
+                .size(12)
+                .color(MUTED)
+        })
+    });
+    Some(
+        container(column![section_label("PACKET LOSS"), sections, hint].spacing(12))
+            .padding(18)
+            .width(Fill)
+            .style(theme::card)
+            .into(),
+    )
 }
 
 fn latency_text(us: u32) -> String {
@@ -1076,6 +1163,16 @@ fn options<'a>(app: &'a App, t: &'a TunnelStatus) -> Element<'a, Message> {
             "Kernel is fastest; TAP lets IPsec/SSL VPN clients run inside the tunnel",
             engine.into(),
         ),
+        option_row(
+            Icon::Activity,
+            "Measure latency and packet loss",
+            if cfg!(feature = "usage-log") {
+                "A few small packets every 5 seconds, for this window and the usage log"
+            } else {
+                "A few small packets every 5 seconds, only while this window is open"
+            },
+            switch(s.measure_latency, set(|s, v| s.measure_latency = v)),
+        ),
     ]
     .spacing(16);
 
@@ -1334,6 +1431,12 @@ fn settings(app: &App) -> Element<'_, Message> {
                     "Starts at boot and never asks for administrator rights. Without it, OxiWG \
                      starts the service when needed and stops it (disconnecting) when you quit.",
                     service.into(),
+                ),
+                option_row(
+                    Icon::Alert,
+                    "Notifications",
+                    "Tell you when a tunnel loses its server, is back, or something fails",
+                    switch(app.notifications, Message::SetNotifications),
                 ),
             ]
             .spacing(16),

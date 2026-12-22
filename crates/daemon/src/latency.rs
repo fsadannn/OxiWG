@@ -1,12 +1,13 @@
-//! Choosing the address the latency probe pings.
+//! Latency and loss probes: what to probe and how, and turning the answers into what is shown.
 
 use std::collections::VecDeque;
 use std::io;
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use ipnet::IpNet;
-use oxiwg_ipc::{Latency, LatencyProbe, TunnelSummary};
+use oxiwg_ipc::{HopResult, Latency, LatencyProbe, TunnelSummary};
+use oxiwg_platform::Platform;
 
 /// Probes the loss percentage covers.
 const LOSS_WINDOW: usize = 20;
@@ -48,29 +49,32 @@ pub fn resolve(target: &str) -> Option<IpAddr> {
 /// The probes to try, best first. ICMP is the real "ping", but many VPN servers (and some
 /// paths) drop it while TCP goes through, so TCP connects follow: port 53 first for a DNS
 /// server, 443 first for anything else. `last` (the probe that answered last time) goes first,
-/// so a tunnel that drops ICMP does not wait for its timeout every round.
+/// alone: falling back when it gets no answer would hide the loss. The others are tried again
+/// once it has failed a few times in a row (the caller then passes `None`).
 pub fn probe_order(is_dns: bool, last: Option<LatencyProbe>) -> Vec<LatencyProbe> {
-    let mut order = vec![LatencyProbe::Icmp];
-    if is_dns {
-        order.extend([LatencyProbe::Tcp(53), LatencyProbe::Tcp(443)]);
+    use LatencyProbe::{Icmp, Tcp};
+    let order = if is_dns {
+        vec![Icmp, Tcp(53), Tcp(443)]
     } else {
-        order.extend([LatencyProbe::Tcp(443), LatencyProbe::Tcp(53)]);
+        vec![Icmp, Tcp(443), Tcp(53)]
+    };
+    match last {
+        Some(last) => vec![last],
+        None => order,
     }
-    if let Some(last) = last
-        && let Some(i) = order.iter().position(|p| *p == last)
-    {
-        order.remove(i);
-        order.insert(0, last);
-    }
-    order
 }
 
 /// Time to open a TCP connection to `target:port`. A refused connection still came back from
 /// the target (a RST), so it counts as a round trip.
-pub fn tcp_rtt(target: IpAddr, port: u16, timeout: Duration) -> io::Result<Duration> {
+pub fn tcp_rtt(
+    platform: &dyn Platform,
+    target: IpAddr,
+    port: u16,
+    timeout: Duration,
+) -> io::Result<Duration> {
     let start = Instant::now();
-    match TcpStream::connect_timeout(&SocketAddr::new(target, port), timeout) {
-        Ok(_) => Ok(start.elapsed()),
+    match platform.tcp_connect(SocketAddr::new(target, port), timeout) {
+        Ok(()) => Ok(start.elapsed()),
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(start.elapsed()),
         Err(e) if is_access_denied(&e) => Err(io::Error::new(
             e.kind(),
@@ -88,6 +92,137 @@ fn is_access_denied(e: &io::Error) -> bool {
         Some(code) => code == 1 || code == 13,
         None => false,
     }
+}
+
+/// How long a probe of a section of the path may take. Under a TCP retransmission, so a lost
+/// SYN counts as lost.
+const HOP_TIMEOUT: Duration = Duration::from_millis(900);
+/// Lost probes in a row after which the other kinds are tried again.
+const HOP_RETRY_AFTER: u32 = 5;
+/// Rounds in which every kind is tried on a host that never answered, before only trying
+/// again once every [`HOP_REST`] rounds.
+const HOP_FIRST_ROUNDS: u32 = 3;
+const HOP_REST: u32 = 12;
+
+/// Kinds of probe for the router and for the VPN server, best first. Any answer will do, and
+/// a refused connection is one.
+pub const ROUTER_PROBES: [LatencyProbe; 3] =
+    [LatencyProbe::Icmp, LatencyProbe::Tcp(53), LatencyProbe::Tcp(80)];
+pub const SERVER_PROBES: [LatencyProbe; 4] = [
+    LatencyProbe::Icmp,
+    LatencyProbe::Tcp(443),
+    LatencyProbe::Tcp(22),
+    LatencyProbe::Tcp(80),
+];
+
+/// The recent probes of one section of the path (the router or the server).
+#[derive(Debug, Clone, Default)]
+pub struct HopTracker {
+    target: Option<IpAddr>,
+    /// The kind that answered last.
+    answered: Option<LatencyProbe>,
+    /// `true` for a lost probe, newest last; empty until the first answer.
+    recent: VecDeque<bool>,
+    last_good: Option<u32>,
+    lost_in_a_row: u32,
+    rounds: u32,
+}
+
+impl HopTracker {
+    /// The probes to try this round, in turn until one answers. Another target starts over.
+    pub fn plan(&mut self, target: IpAddr, kinds: &[LatencyProbe]) -> Vec<LatencyProbe> {
+        if self.target != Some(target) {
+            *self = HopTracker {
+                target: Some(target),
+                ..Default::default()
+            };
+        }
+        self.rounds += 1;
+        match self.answered {
+            // Only the kind that works: falling back would hide the loss.
+            Some(k) if self.lost_in_a_row < HOP_RETRY_AFTER => vec![k],
+            None if self.rounds > HOP_FIRST_ROUNDS && self.rounds % HOP_REST != 0 => Vec::new(),
+            _ => kinds.to_vec(),
+        }
+    }
+
+    /// Records a round: the kind that answered and its round trip in microseconds.
+    pub fn record(&mut self, answer: Option<(LatencyProbe, u32)>) {
+        match answer {
+            Some((kind, us)) => {
+                self.answered = Some(kind);
+                self.last_good = Some(us);
+                self.lost_in_a_row = 0;
+            }
+            // A host that never answered isn't losing packets.
+            None if self.answered.is_none() => return,
+            None => self.lost_in_a_row = self.lost_in_a_row.saturating_add(1),
+        }
+        if self.recent.len() == LOSS_WINDOW {
+            self.recent.pop_front();
+        }
+        self.recent.push_back(answer.is_none());
+    }
+
+    #[cfg(feature = "usage-log")]
+    pub fn target(&self) -> Option<IpAddr> {
+        self.target
+    }
+
+    pub fn result(&self) -> HopResult {
+        let Some(target) = self.target.map(|t| t.to_string()) else {
+            return HopResult::Unknown;
+        };
+        let Some(probe) = self.answered else {
+            return HopResult::NoAnswer { target };
+        };
+        let lost = self.recent.iter().filter(|&&l| l).count();
+        HopResult::Measured {
+            target,
+            rtt_us: self
+                .last_good
+                .filter(|_| self.lost_in_a_row < SHOW_NO_REPLY_AFTER as u32),
+            loss_pct: u8::try_from(lost * 100 / self.recent.len().max(1)).unwrap_or(100),
+            probe,
+        }
+    }
+}
+
+/// What one round did to a section of the path.
+#[derive(Debug, Clone)]
+pub struct HopRound {
+    pub tracker: HopTracker,
+    /// The probe sent and its round trip (`None`: lost), if this round measured anything.
+    #[cfg_attr(
+        not(any(test, feature = "usage-log")),
+        expect(dead_code, reason = "for the usage log")
+    )]
+    pub sample: Option<(Option<u32>, LatencyProbe)>,
+}
+
+/// Runs one round of probes of a section of the path.
+pub fn probe_hop(
+    platform: &dyn Platform,
+    mut t: HopTracker,
+    target: IpAddr,
+    kinds: &[LatencyProbe],
+) -> HopRound {
+    let planned = t.plan(target, kinds);
+    let answer = planned.iter().find_map(|&kind| {
+        let rtt = match kind {
+            LatencyProbe::Icmp => platform.ping(target, HOP_TIMEOUT).ok(),
+            LatencyProbe::Tcp(port) => tcp_rtt(platform, target, port, HOP_TIMEOUT).ok(),
+        }?;
+        Some((kind, u32::try_from(rtt.as_micros()).unwrap_or(u32::MAX)))
+    });
+    if !planned.is_empty() {
+        t.record(answer);
+    }
+    let sample = (!planned.is_empty())
+        .then_some(t.answered)
+        .flatten()
+        .map(|kind| (answer.map(|(_, us)| us), kind));
+    HopRound { tracker: t, sample }
 }
 
 /// One probe's outcome, as the daemon measured it.
@@ -184,11 +319,83 @@ mod tests {
     }
 
     #[test]
-    fn probe_order_prefers_last_working_probe() {
+    fn probe_order_sticks_to_the_last_working_probe() {
         use LatencyProbe::{Icmp, Tcp};
         assert_eq!(probe_order(false, None), [Icmp, Tcp(443), Tcp(53)]);
         assert_eq!(probe_order(true, None), [Icmp, Tcp(53), Tcp(443)]);
-        assert_eq!(probe_order(false, Some(Tcp(53))), [Tcp(53), Icmp, Tcp(443)]);
+        assert_eq!(probe_order(false, Some(Tcp(53))), [Tcp(53)]);
+    }
+
+    /// Only what the trait does by itself: TCP works, ICMP doesn't.
+    struct Net;
+    impl Platform for Net {
+        fn engines(&self) -> &'static [oxiwg_platform::Engine] {
+            &[]
+        }
+        fn backend(
+            &self,
+            e: oxiwg_platform::Engine,
+        ) -> oxiwg_platform::Result<Box<dyn oxiwg_platform::TunnelBackend>> {
+            Err(oxiwg_platform::PlatformError::EngineUnavailable(e))
+        }
+        fn routes(&self) -> Box<dyn oxiwg_platform::Routes> {
+            Box::new(oxiwg_platform::stub::Unimplemented)
+        }
+        fn dns(&self) -> Box<dyn oxiwg_platform::Dns> {
+            Box::new(oxiwg_platform::stub::Unimplemented)
+        }
+        fn firewall(&self) -> Box<dyn oxiwg_platform::Firewall> {
+            Box::new(oxiwg_platform::stub::Unimplemented)
+        }
+    }
+
+    #[test]
+    fn a_hop_counts_loss_only_once_it_answered() {
+        use LatencyProbe::{Icmp, Tcp};
+        let kinds = [Icmp, Tcp(80)];
+        let ip: IpAddr = "192.168.1.1".parse().unwrap();
+        let mut t = HopTracker::default();
+        assert_eq!(t.result(), HopResult::Unknown);
+        for _ in 0..HOP_FIRST_ROUNDS {
+            assert_eq!(t.plan(ip, &kinds), kinds);
+            t.record(None);
+        }
+        assert!(t.plan(ip, &kinds).is_empty(), "rests");
+        assert_eq!(
+            t.result(),
+            HopResult::NoAnswer {
+                target: ip.to_string()
+            }
+        );
+
+        t.record(Some((Tcp(80), 3000)));
+        let shown = |t: &HopTracker| match t.result() {
+            HopResult::Measured { rtt_us, loss_pct, .. } => (rtt_us, loss_pct),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(shown(&t), (Some(3000), 0));
+        // Now only the kind that answered, until it fails several times in a row.
+        assert_eq!(t.plan(ip, &kinds), [Tcp(80)]);
+        t.record(None);
+        assert_eq!(shown(&t), (Some(3000), 50));
+        for _ in 1..HOP_RETRY_AFTER {
+            t.record(None);
+        }
+        assert_eq!(shown(&t).0, None);
+        assert_eq!(t.plan(ip, &kinds), kinds);
+        // Another network, another router: start over.
+        assert_eq!(t.plan("10.0.0.1".parse().unwrap(), &kinds), kinds);
+        assert!(matches!(t.result(), HopResult::NoAnswer { .. }));
+    }
+
+    #[test]
+    fn a_refused_connection_answers_a_hop_probe() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        drop(l);
+        let kinds = [LatencyProbe::Icmp, LatencyProbe::Tcp(port)];
+        let r = probe_hop(&Net, HopTracker::default(), "127.0.0.1".parse().unwrap(), &kinds);
+        assert!(matches!(r.sample, Some((Some(_), LatencyProbe::Tcp(p))) if p == port));
     }
 
     #[test]
@@ -196,10 +403,10 @@ mod tests {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
         let lo: IpAddr = "127.0.0.1".parse().unwrap();
-        assert!(tcp_rtt(lo, port, Duration::from_secs(1)).is_ok());
+        assert!(tcp_rtt(&Net, lo, port, Duration::from_secs(1)).is_ok());
         drop(l);
         // Nothing listens any more: the refusal is still an answer.
-        assert!(tcp_rtt(lo, port, Duration::from_secs(1)).is_ok());
+        assert!(tcp_rtt(&Net, lo, port, Duration::from_secs(1)).is_ok());
     }
 
     fn probe(probe: LatencyProbe, ms: Option<u64>) -> Probe {
