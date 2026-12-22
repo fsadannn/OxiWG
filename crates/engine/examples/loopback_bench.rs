@@ -114,6 +114,7 @@ fn main() {
     let window = args.next().unwrap_or(1024);
     let local = || EngineOptions {
         bind_ip: Some("127.0.0.1".parse().unwrap()),
+        ..EngineOptions::default()
     };
 
     let (a_priv, a_pub) = keypair(1);

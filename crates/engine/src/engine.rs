@@ -34,10 +34,25 @@ const HANDSHAKE_RATE_LIMIT: u64 = 100;
 const MSG_COOKIE_REPLY: u8 = 3;
 const MSG_DATA: u8 = 4;
 
-#[derive(Debug, Clone, Default)]
+/// Prepares the engine's UDP socket before anything is sent through it.
+pub type SocketHook = Arc<dyn Fn(&UdpSocket) -> std::io::Result<()> + Send + Sync>;
+
+#[derive(Clone, Default)]
 pub struct EngineOptions {
     /// Local IP for the UDP socket. Defaults to all (`0.0.0.0` or `::` depending on the endpoint).
     pub bind_ip: Option<IpAddr>,
+    /// Android has to keep the socket out of the VPN here (`VpnService.protect`), or the
+    /// encrypted packets would go back into the tunnel. If it fails, the engine doesn't start.
+    pub socket_hook: Option<SocketHook>,
+}
+
+impl std::fmt::Debug for EngineOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineOptions")
+            .field("bind_ip", &self.bind_ip)
+            .field("socket_hook", &self.socket_hook.is_some())
+            .finish()
+    }
 }
 
 struct Peer {
@@ -58,8 +73,8 @@ struct Shared {
     /// When the engine started; `last_activity` counts milliseconds from it.
     epoch: Instant,
     last_activity: AtomicU64,
-    /// UDP segmentation offload works on this socket (Linux); turned off at the first failure.
-    #[cfg(target_os = "linux")]
+    /// UDP segmentation offload works on this socket (Linux and Android); turned off at the first failure.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     gso: AtomicBool,
 }
 
@@ -139,11 +154,16 @@ impl UserspaceEngine {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         });
         let socket = UdpSocket::bind((bind_ip, config.interface.listen_port.unwrap_or(0)))?;
+        if let Some(hook) = &options.socket_hook {
+            hook(&socket)?;
+        }
         socket.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         grow_buffers(&socket);
         info!(local = %socket.local_addr()?, peers = peers.len(), mtu, "userspace engine running");
 
         let buf_len = (usize::from(mtu) + OVERHEAD).max(MIN_BUF) + 64;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let gso = crate::batch::gso_supported(&socket);
         let shared = Arc::new(Shared {
             device,
             socket,
@@ -155,8 +175,8 @@ impl UserspaceEngine {
             stop: AtomicBool::new(false),
             epoch: Instant::now(),
             last_activity: AtomicU64::new(0),
-            #[cfg(target_os = "linux")]
-            gso: AtomicBool::new(true),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            gso: AtomicBool::new(gso),
         });
 
         let spawn = |name: &str, f: fn(&Shared)| {
@@ -194,6 +214,22 @@ impl UserspaceEngine {
             })
             .collect();
         TunnelStats { peers }
+    }
+
+    /// Starts a handshake with every peer that has an endpoint, instead of waiting for the first
+    /// packet or keepalive: the tunnel is known to work (or not) right away.
+    pub fn start_handshakes(&self) {
+        let mut dst = vec![0u8; self.shared.buf_len];
+        for p in &self.shared.peers {
+            let mut peer = lock(p);
+            if peer.endpoint.is_none() {
+                continue;
+            }
+            let endpoint = peer.endpoint;
+            if let TunnResult::WriteToNetwork(out) = peer.tunn.format_handshake_initiation(&mut dst, false) {
+                self.shared.send(out, endpoint);
+            }
+        }
     }
 
     pub fn stop(mut self) {
@@ -364,7 +400,7 @@ impl Outbox {
         match self.to {
             None => trace!("peer has no known endpoint; packet dropped"),
             Some(to) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 if self.count > 1 && s.gso.load(Ordering::Relaxed) {
                     match crate::batch::send_segments(&s.socket, data, self.segment, to) {
                         Ok(()) => {
@@ -508,7 +544,7 @@ fn network_loop(s: &Shared) {
 
 fn receive_loop(s: &Shared, out: &mut PacketBatch, hand_over: &mut impl FnMut(&mut PacketBatch)) {
     let mut dst = vec![0u8; 65536];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if crate::batch::enable_gro(&s.socket) {
             debug!("UDP GRO enabled");
@@ -528,7 +564,7 @@ fn receive_loop(s: &Shared, out: &mut PacketBatch, hand_over: &mut impl FnMut(&m
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let mut src = vec![0u8; 65536];
         while !s.stopped() {

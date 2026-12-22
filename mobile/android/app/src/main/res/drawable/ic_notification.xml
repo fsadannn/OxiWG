@@ -1,0 +1,9 @@
+<!-- assets/icons/tray-template.svg as outlines: Android only uses the shape. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="512" android:viewportHeight="512">
+    <path android:strokeColor="#FFF" android:strokeWidth="36" android:strokeLineJoin="round"
+        android:pathData="M256,40 L440,88 L440,250 C440,364 362,434 256,476 C150,434 72,364 72,250 L72,88 Z" />
+    <path android:strokeColor="#FFF" android:strokeWidth="36" android:strokeLineCap="round"
+        android:pathData="M134,226 a56,70 0 1,0 112,0 a56,70 0 1,0 -112,0 M296,180 L380,272 M380,180 L296,272" />
+</vector>
