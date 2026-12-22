@@ -96,7 +96,13 @@ impl TunnelBackend for KernelBackend {
             .set_config(&interface(config))
             .map_err(|e| err("configure", e))?;
         adapter.up().map_err(|e| err("bring up", e))?;
-        info!(name = %self.name, luid = adapter.get_luid(), "WireGuardNT adapter ready");
+        // The driver starts at 1420 and doesn't know about the `.conf`'s MTU.
+        if let Some(mtu) = config.interface.mtu
+            && let Err(e) = crate::net::set_ip_mtu(adapter.get_luid(), mtu)
+        {
+            warn!(name = %self.name, mtu, error = %e, "could not set the MTU");
+        }
+        info!(name = %self.name, luid = adapter.get_luid(), mtu = config.interface.mtu, "WireGuardNT adapter ready");
         self.adapter = Some(adapter);
         Ok(())
     }

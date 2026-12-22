@@ -152,6 +152,7 @@ mod tests {
             connected_since: None,
             latency: None,
             path: Vec::new(),
+            mtu: None,
         }
     }
 

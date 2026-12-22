@@ -160,6 +160,14 @@ GNOME: _Reduce animation_; KDE: animation speed _Instant_), nothing moves whatev
 | Latency target                  | Host pinged for the latency card: automatic (the tunnel's DNS server, or a host inside the tunnel) or one you choose. When ICMP gets no answer (the server or a local firewall drops it), the card times a TCP connection instead and says so (`tcp 443`, or `tcp 53` for a DNS server). |
 | Measure latency                 | Probes the latency and the packet loss: a few small packets every 5 seconds, and only while the window is open. On by default.                                                                                                                                                           |
 
+**MTU.** Some networks (phone hotspots, PPPoE lines, a VPN inside another one) carry smaller packets than
+usual, and then big ones get lost: pages load halfway, transfers hang. On every connect OxiWG measures the
+biggest packet that reaches the server and sets the tunnel's MTU to fit, never above the usual 1420. The
+window shows the result next to the tunnel's addresses. If the server doesn't answer pings, or a local
+firewall blocks them, the MTU comes from your network adapter's instead, which misses limits further along
+the way. To choose it yourself, put `MTU = …` in the tunnel's `[Interface]` section; nothing is measured
+then. Changing networks while connected doesn't measure again until the next connect or reconnect.
+
 **IPv6.** A tunnel with `AllowedIPs = 0.0.0.0/0` and no `::/0` carries only IPv4. On a network with IPv6,
 programs would use it outside the tunnel without telling you, so OxiWG blocks it while the tunnel is up;
 the local network and the adapters under _Let through_ keep working. If your server supports IPv6, add

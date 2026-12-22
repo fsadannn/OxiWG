@@ -88,6 +88,10 @@ impl Platform for OsPlatform {
         oxiwg_platform::unix_ping(target, timeout)
     }
 
+    fn path_probe(&self) -> Box<dyn oxiwg_platform::PathProbe> {
+        Box::new(net::IcmpProbe)
+    }
+
     fn diagnostic_commands(&self) -> &'static [&'static [&'static str]] {
         &[
             &["ip", "-d", "address"],

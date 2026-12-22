@@ -409,6 +409,16 @@ probed at the same time (`daemon/src/latency.rs`). A host is first tried with ev
 then on only with the kind that answered, because falling back to another one would hide the loss. On
 Windows the TCP probes send their SYN only once (`SIO_TCP_INITIAL_RTO`).
 
+**MTU.** Without `MTU =` in the `.conf`, `manager/src/mtu.rs` chooses one before the engine starts. It
+pings the server outside the tunnel with packets that can't be fragmented (`PathProbe`): first the size a
+1420 tunnel needs together with a small one, so the usual case costs one round trip, and only if the big
+one is lost, every candidate at once, twice each. With a server that doesn't answer it waits 1 s and uses
+the adapter's MTU. The candidates are 1420 and the multiples of 16 from 1280 below it, because the server
+pads its packets to 16 bytes up to its own MTU: with 1320 here, its full packets leave with 1328 and are
+lost on a path that fits exactly 1320. The result is kept per server and route for rebuilds, which skip the
+measurement (settings changes) or can't do it (the kill switch blocks pings). On Windows the size of IPv6
+pings can't be controlled, so a server reached over IPv6 always uses the adapter's MTU.
+
 ### The boringtun fork
 
 The userspace engine uses [boringtun-oxiwg](https://github.com/fsadannn/boringtun-oxiwg), our fork of
@@ -432,7 +442,7 @@ are padded with zeros to a multiple of 16 bytes, as the WireGuard whitepaper (5.
 implementations do, which hides their exact length. Padding never goes past the MTU: a packet within 16
 bytes of it is padded up to the MTU and no further. The receiver drops the
 padding using the IP header's length. The device is created with the effective MTU (the tunnel's `MTU`, or
-the platform default), and a different MTU means a new device and a new engine, so the value never goes
+the detected one), and a different MTU means a new device and a new engine, so the value never goes
 stale while the engine runs.
 
 Known vulnerabilities can also be checked with [OSV-Scanner](https://google.github.io/osv-scanner/):

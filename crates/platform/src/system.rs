@@ -134,6 +134,15 @@ pub struct SystemResolver {
     pub interface: Option<String>,
 }
 
+/// Measures how big a packet fits on the way to a host, to choose the tunnel's MTU.
+pub trait PathProbe: Send + Sync {
+    /// The adapter's MTU for IPv4 or IPv6.
+    fn link_mtu(&self, interface: u64, v6: bool) -> Option<u32>;
+    /// One ICMP echo in an IP packet of exactly `size` bytes that nobody may fragment. An
+    /// error means it got no answer: too big, lost, or the host doesn't answer pings.
+    fn echo(&self, target: IpAddr, size: u16, timeout: std::time::Duration) -> Result<std::time::Duration>;
+}
+
 /// Entry point for each operating system.
 pub trait Platform: Send + Sync {
     /// Engines this system offers. The UI only shows these.
@@ -172,6 +181,10 @@ pub trait Platform: Send + Sync {
     fn ping(&self, target: IpAddr, timeout: std::time::Duration) -> Result<std::time::Duration> {
         let _ = (target, timeout);
         Err(crate::PlatformError::NotImplemented("ping"))
+    }
+    /// Measures the way to the VPN server; the default can't tell anything.
+    fn path_probe(&self) -> Box<dyn PathProbe> {
+        Box::new(crate::stub::Unimplemented)
     }
     /// Time to open a TCP connection to `target`; the latency probe for what doesn't answer
     /// [`ping`](Self::ping). A refused connection is an error of kind `ConnectionRefused`.

@@ -1001,6 +1001,7 @@ fn addresses<'a>(app: &'a App, t: &'a TunnelStatus) -> Element<'a, Message> {
         row![value_field("ENDPOINT", endpoint(t)), latency_field(app, t)].spacing(14),
         info_row("Address", or_dash(s.addresses)),
         info_row("Allowed IPs", or_dash(s.allowed_ips)),
+        t.mtu.map(|m| info_row("MTU", m.to_string())),
     ]
     .spacing(8)
     .into()

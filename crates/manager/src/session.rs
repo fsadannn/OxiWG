@@ -3,11 +3,12 @@ use std::time::{Instant, SystemTime};
 use oxiwg_config::TunnelConfig;
 use oxiwg_platform::{
     Dns, Engine, Firewall, FirewallPolicy, PeerStats, Platform, PlatformError, Result, Route, Routes,
-    TunnelBackend, TunnelStats,
+    TunnelBackend, TunnelMtu, TunnelStats,
 };
 use tracing::{info, warn};
 
 use crate::endpoints::{Endpoints, system_lookup};
+use crate::mtu::MtuFinder;
 use crate::{Health, HealthMonitor, HealthPolicy, NetPlan, plan};
 
 /// Tunnel options (the ones from WireGuide's settings).
@@ -49,6 +50,8 @@ pub struct TunnelSession {
     endpoints: Endpoints,
     /// The first peer endpoint the tunnel that is up uses.
     server: Option<std::net::IpAddr>,
+    mtu_finder: MtuFinder,
+    mtu: Option<TunnelMtu>,
     options: SessionOptions,
     backend: Box<dyn TunnelBackend>,
     routes: Box<dyn Routes>,
@@ -90,6 +93,8 @@ impl TunnelSession {
             config: config.clone(),
             endpoints: Endpoints::default(),
             server: None,
+            mtu_finder: MtuFinder::new(platform.path_probe()),
+            mtu: None,
             options: options.clone(),
             backend: platform.backend(engine)?,
             routes: platform.routes(),
@@ -111,10 +116,17 @@ impl TunnelSession {
     /// Engine, firewall, addresses, routes and DNS. The firewall goes before the routes
     /// so nothing leaks while configuring. `refresh`: look the endpoints' names up again.
     fn bring_up(&mut self, refresh: bool) -> Result<()> {
-        let (config, endpoints) = self.endpoints.resolve(&self.config, refresh, system_lookup);
+        let (mut config, endpoints) = self.endpoints.resolve(&self.config, refresh, system_lookup);
         self.server = endpoints.first().map(|e| e.ip());
         // The physical route is queried before adding ours.
         let physical = |s: &Self, ip| s.routes.physical_route_to(ip);
+        let routes = &self.routes;
+        let mtu = self
+            .mtu_finder
+            .find(&config, refresh, |ip| routes.physical_route_to(ip));
+        info!(name = %self.name, mtu = mtu.value, source = ?mtu.source, "tunnel MTU");
+        config.interface.mtu = Some(mtu.value);
+        self.mtu = Some(mtu);
         self.backend.up(&config)?;
         self.backend_up = true;
         let index = self
@@ -186,6 +198,10 @@ impl TunnelSession {
     /// The VPN server's public address, if known.
     pub fn server(&self) -> Option<std::net::IpAddr> {
         self.server
+    }
+
+    pub fn mtu(&self) -> Option<TunnelMtu> {
+        self.mtu
     }
 
     /// Some peer has `PersistentKeepalive`, so a live tunnel always has a recent handshake,

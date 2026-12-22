@@ -36,7 +36,7 @@ pub const PROTOCOL_VERSION: u16 = if cfg!(feature = "usage-log") {
 };
 
 /// Version of the messages every build has.
-const BASE_VERSION: u16 = 7;
+const BASE_VERSION: u16 = 8;
 
 /// Largest frame accepted, length field excluded. A diagnostics report is the biggest
 /// message, well under this.
@@ -261,6 +261,9 @@ pub struct TunnelStatus {
     /// connected: where packets get lost.
     #[serde(default)]
     pub path: Vec<HopLatency>,
+    /// The MTU in use, while connected.
+    #[serde(default)]
+    pub mtu: Option<oxiwg_platform::TunnelMtu>,
 }
 
 /// A point on the way to the VPN server, probed outside the tunnel.

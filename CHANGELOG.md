@@ -12,6 +12,9 @@ What changes for people who use OxiWG, newest version first. The format follows
   latency_ option of each tunnel (`--measure-latency on|off`) turns these probes off.
 - **Desktop notifications** when a tunnel loses its server, when it is back and when something fails.
   They can be turned off in Settings.
+- **MTU measured on connect.** OxiWG finds the biggest packet that reaches the server and sets the
+  tunnel's MTU to fit, up to 1420, so transfers no longer hang on networks with smaller packets. The
+  window and `oxiwg status` show the result. `MTU =` in the `.conf` still wins.
 
 ### Changed
 
@@ -22,6 +25,7 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 - Tunnels whose `Endpoint` is a host name could fail to come back after a reconnect or a settings change
   while the kill switch or DNS protection was on. OxiWG now remembers the server's last known address.
+- **Windows:** the Kernel engine ignored `MTU =` in the `.conf`.
 
 ### Security
 

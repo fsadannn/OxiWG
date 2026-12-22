@@ -45,3 +45,12 @@ impl Firewall for Unimplemented {
         false
     }
 }
+
+impl crate::PathProbe for Unimplemented {
+    fn link_mtu(&self, _: u64, _: bool) -> Option<u32> {
+        None
+    }
+    fn echo(&self, _: IpAddr, _: u16, _: std::time::Duration) -> Result<std::time::Duration> {
+        Err(PlatformError::NotImplemented("measuring the path MTU"))
+    }
+}

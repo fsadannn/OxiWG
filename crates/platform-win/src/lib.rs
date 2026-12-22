@@ -94,6 +94,10 @@ impl Platform for OsPlatform {
         net::ping(target, timeout)
     }
 
+    fn path_probe(&self) -> Box<dyn oxiwg_platform::PathProbe> {
+        Box::new(net::IcmpProbe)
+    }
+
     fn tcp_connect(&self, target: std::net::SocketAddr, timeout: std::time::Duration) -> std::io::Result<()> {
         net::tcp_connect(target, timeout)
     }
