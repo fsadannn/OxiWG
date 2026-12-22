@@ -55,7 +55,10 @@ tray and a normal service (or the other way round) refuse each other instead of 
 
 Endpoint security: on Unix the socket is owned by root with the `oxiwg` group (or `sudo`/`wheel`, or
 `admin` on macOS); the on-demand helper's socket belongs to the user who started it. On Windows the pipe
-lets administrators and interactive users read and write, and rejects remote clients.
+rejects remote clients and lets in SYSTEM, administrators and one user, whose SID the tray passes with
+`--owner-sid`: for a helper on its command line, for the installed service in its registration, which a
+later `install` without the option (the setup program's upgrade) keeps. A service registered without a
+SID lets in every interactive user. `GetConfig` returns private keys, so this is what guards them.
 
 ### How the service starts
 
@@ -115,6 +118,12 @@ On Linux it uses `/dev/net/tun` in TAP mode, which serves to test the Ethernet l
 kill switch, let through together with link-local and multicast. The VPN keeps ranges covered by an
 `AllowedIPs` entry (other than `0.0.0.0/0`), more specific `AllowedIPs` inside a range, and ranges holding
 the tunnel's own address or DNS server. DNS protection still applies to the LAN's DNS.
+
+**IPv6 around the tunnel.** When the `AllowedIPs` cover all of IPv4 but not of IPv6
+(`TunnelConfig::leaves_ipv6_out`), the firewall blocks outbound IPv6 outside the tunnel even with the kill
+switch off, except to the local network, the allowed adapters and an IPv6 endpoint. It refuses instead of
+dropping, so programs fall back to IPv4 at once. If that is all the firewall has to do and it fails (no
+`nft`), the tunnel still connects, with a warning in the log.
 
 ### The window
 
@@ -244,15 +253,16 @@ the build does for users is in the [README](../README.md#usage-log-build); how i
   `engine_unavailable`, `connect_failed`, `disconnect` (reason, duration, bytes, reconnects),
   `handshake_stale`, `reconnect` and `reconnect_failed` (cause, attempt), `network_change` (adapters
   added/removed), `sleep` (minutes without a summary: the machine slept), `minute` (bytes,
-  `rx_kbit_s`/`tx_kbit_s`, latency probe/samples/lost/loss_pct/min/avg/max, `lan_latency`, handshake
-  age), `state` (written when recording is turned on: the active tunnel, its engine and options, how
+  `rx_kbit_s`/`tx_kbit_s`, latency probe/samples/lost/loss_pct/min/avg/max, `lan_latency`,
+  `server_latency`, handshake age), `server_silent` and `server_back` (see Reconnecting), `state` (written when recording is turned on: the active tunnel, its engine and options, how
   long it has been up; `tunnel: null` with none), `verbose`, `usage_log`, `export`, `log`.
 - Turning recording on starts the next `minute` from that moment (traffic and probes while it was off
   are not lumped into it), and latency samples are only kept while recording.
 - `lan_latency` probes the LAN's router (the IPv4 default route's gateway outside the tunnel) with
-  TCP 53, TCP 80 or ICMP and an 800 ms timeout, to tell Wi-Fi loss from loss on the way to the server.
-  It holds the same fields as `latency` plus `gateway`, or `{"skipped": why}` when the kill switch
-  blocks the LAN or there is no gateway. A router that never answers is tried every sixth round.
+  ICMP, TCP 53 or TCP 80, and `server_latency` the VPN server's public address with ICMP or TCP 443, 22
+  or 80, to tell Wi-Fi loss from loss on the way to the server and past it. They hold the same fields
+  as `latency` plus `gateway` or `server`, or `{"skipped": why}` when the kill switch blocks the probes,
+  the address isn't known or it never answers.
 - A TCP latency probe that takes ≥ 900 ms on a path that normally answers in under 450 ms lost its
   first SYN (TCP resends it after about 1 s): it counts as lost, not as a slow round trip.
 - The trace log leaves out the tray's `Status`/`WaitChange` polling; it logs a `status changed` line
@@ -378,6 +388,24 @@ cargo deny check            # also known vulnerabilities, duplicates and sources
 
 If a new dependency brings another license, `cargo deny` fails and names it; add it to `deny.toml` with a
 comment naming the crate that needs it.
+
+### Reconnecting
+
+**Endpoint names.** A rebuild (a reconnect, or a live settings change) keeps the firewall on while the
+engine is down, and DNS protection then lets no lookup out. The session keeps the addresses of the last
+successful lookup (`manager/src/endpoints.rs`): a settings change uses them directly, and a reconnect
+looks the name up again for up to 4 s and falls back to them. So with DNS blocked, a server that moved to
+another address is only found after a manual disconnect and connect.
+
+**Dead or idle.** A rebuilt tunnel is up as soon as its engine is, whether or not the server answers.
+After a stale handshake the daemon watches for a new one (`daemon/src/silence.rs`): if none comes in 15 s
+although the tunnel sent something or has keepalives, its state is `Reconnecting` until the server
+answers (or, with automatic reconnect off, an error). The tray's notifications come from those changes.
+
+**Loss probes.** Every 5 s, while a client watches, the router, the server and the latency target are
+probed at the same time (`daemon/src/latency.rs`). A host is first tried with every kind of probe; from
+then on only with the kind that answered, because falling back to another one would hide the loss. On
+Windows the TCP probes send their SYN only once (`SIO_TCP_INITIAL_RTO`).
 
 ### The boringtun fork
 

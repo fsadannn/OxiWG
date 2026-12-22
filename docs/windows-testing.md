@@ -72,11 +72,21 @@ For each engine:
       (`Find-NetRoute -RemoteIPAddress 1.1.1.1`). `Get-NetRoute` shows `192.168.0.0/16` (and the other
       private ranges not used by the tunnel) via the physical gateway. Unticked, the LAN is blocked again.
 
+- [ ] IPv6, on a network that has it (`Test-NetConnection -ComputerName 2606:4700:4700::1111 -Port 443` works
+      without the tunnel): with a tunnel whose `AllowedIPs` is only `0.0.0.0/0`, kill switch off, the same
+      command fails at once, IPv4 works, and it works again after disconnecting.
+- [ ] With a host name as the tunnel's `Endpoint`, turn the kill switch on and off while connected: traffic
+      comes back within a few seconds each time.
+
 ## 3. Reconnect
 
 - [ ] With the tunnel up, put the computer to sleep for a few minutes and wake it: the tunnel works
       again without touching anything (allow up to ~3 minutes).
 - [ ] Switch Wi-Fi networks: same.
+
+- [ ] With the window closed, stop the WireGuard server (or block its port): within about 4 minutes a
+      notification says the tunnel lost its connection, and the tray icon shows the warning. Start the
+      server again: another one says it is back.
 
 ## 4. Tray and on-demand helper (no service installed)
 
@@ -93,6 +103,10 @@ Make sure the service is not installed (`sc.exe query OxiWG` says it doesn't exi
       -Protocol ICMPv4 -Action Block`, removed afterwards with `Remove-NetFirewallRule -DisplayName
       oxiwg-icmp-test`), it still shows a time, with `· tcp 443` (or `· tcp 53` for a DNS target)
       after the target. `oxiwg status` prints the probe, and on "no reply" the reason for each probe.
+- [ ] Packet loss card: the router and the server show their loss, or that they ignore probes; with the
+      kill switch on, that it blocks them. Turning _Measure latency and packet loss_ off removes the card.
+- [ ] The service log says `access=SYSTEM, administrators and user S-1-5-21-…`. From another Windows
+      account logged on at the same time, `oxiwg status` says the service is running for another user.
 - [ ] Quit the tray: the tunnel goes down and `oxiwg-service.exe` is no longer running.
 - [ ] End `oxiwg-tray.exe` from Task Manager: about 60 s later the helper exits by itself.
 

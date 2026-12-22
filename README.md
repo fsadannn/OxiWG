@@ -20,13 +20,17 @@ features WireGuide doesn't have.
 - **Kill switch.** Blocks all traffic outside the tunnel while it is up, so nothing leaks if the tunnel
   drops.
 - **DNS protection.** DNS queries only go to the tunnel's DNS servers (on automatically for full tunnels).
+- **IPv6 leak protection.** When a tunnel carries all IPv4 traffic but no IPv6, IPv6 is blocked outside
+  the tunnel, so programs can't go around it.
 - **Allow local network** (optional, off by default). Reach printers, NAS and other devices on your LAN
   while connected.
 - **Let other VPNs through.** If you also run another VPN client (for example a corporate IPsec or SSL
   VPN), let its adapter through the kill switch and DNS protection. Adapters of common VPN clients are
   marked "(VPN client)" in the list.
 - **Automatic reconnect** when the handshake stops.
-- **Live stats.** Download/upload speed graph, last handshake and latency to a host you choose.
+- **Live stats.** Download/upload speed graph, last handshake, latency to a host you choose, and where
+  packets get lost: in your own network, on the way to the server or past it.
+- **Notifications** when a tunnel loses its server, when it is back and when something fails.
 - **Connection history**, **network routes** viewer and **logs**.
 - **DNS leak test.** Shows whether your DNS queries go through the tunnel, both locally and with an
   online test.
@@ -128,7 +132,7 @@ The sidebar also has:
 - **Network routes:** the system's routing table.
 - **DNS leak test:** see [below](#dns-leak-test).
 - **Logs:** the service's log.
-- **Settings:** open OxiWG at login, install it as a system service, Light mode, Animations, the
+- **Settings:** open OxiWG at login, install it as a system service, Notifications, Light mode, Animations, the
   diagnostics report and **Open folder** for the service's log and crash reports.
 
 **Animations** (Settings → Appearance) sets how much the window moves:
@@ -154,6 +158,18 @@ GNOME: _Reduce animation_; KDE: animation speed _Instant_), nothing moves whatev
 | Engine                          | `Auto` (recommended), `Kernel`, `Userspace` or `TAP`. See [Engines](#engines).                                                                                                                                                                                                           |
 | Let through                     | Network adapters that the kill switch and DNS protection let through, such as another VPN's. They also keep their own DNS.                                                                                                                                                               |
 | Latency target                  | Host pinged for the latency card: automatic (the tunnel's DNS server, or a host inside the tunnel) or one you choose. When ICMP gets no answer (the server or a local firewall drops it), the card times a TCP connection instead and says so (`tcp 443`, or `tcp 53` for a DNS server). |
+| Measure latency                 | Probes the latency and the packet loss: a few small packets every 5 seconds, and only while the window is open. On by default.                                                                                                                                                           |
+
+**IPv6.** A tunnel with `AllowedIPs = 0.0.0.0/0` and no `::/0` carries only IPv4. On a network with IPv6,
+programs would use it outside the tunnel without telling you, so OxiWG blocks it while the tunnel is up;
+the local network and the adapters under _Let through_ keep working. If your server supports IPv6, add
+`::/0` to `AllowedIPs` (and an IPv6 address to the tunnel) to use it.
+
+**Packet loss.** While the window is open, the _Packet loss_ card compares three sections: up to your
+router, up to the VPN server outside the tunnel, and through the tunnel. Many losses already at the
+router usually mean a poor Wi-Fi signal. Some routers and servers ignore these probes, and the kill
+switch blocks the ones outside the tunnel (with _Allow local network_, the router's still pass): that
+section then shows a dash, not loss.
 
 ### Engines
 
@@ -225,7 +241,7 @@ oxiwg connect <name>
 oxiwg disconnect
 oxiwg set <name> [--engine auto|kernel|userspace|tap] [--kill-switch on|off]
                  [--dns-protection on|off] [--reconnect on|off] [--auto-connect on|off]
-                 [--allow-lan on|off] [--latency-target <host>|auto]
+                 [--allow-lan on|off] [--latency-target <host>|auto] [--measure-latency on|off]
                  [--allow-if <index>]... [--clear-allow-if]
 oxiwg engines             engines available on this system
 oxiwg interfaces          network adapters and their index, for --allow-if
@@ -282,8 +298,10 @@ The **Logs** page in the window shows the service's log on every system.
 
 Who may use the service: on Linux, members of the `oxiwg` group (otherwise `sudo` or `wheel`; create it
 with `sudo groupadd oxiwg && sudo usermod -aG oxiwg $USER`); on macOS, the `admin` group; on Windows,
-administrators and interactively logged-on users. On Linux and macOS, the on-demand service only
-accepts the user who started it.
+administrators and the user who started the on-demand service or installed the system service from the
+app. A system service installed by the setup program or by hand accepts every interactively logged-on
+user of the computer; on a shared one, turn _Install as a system service_ off and on in the app to keep
+it to yourself. On Linux and macOS, the on-demand service only accepts the user who started it.
 
 ## Troubleshooting
 
