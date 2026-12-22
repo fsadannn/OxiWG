@@ -325,6 +325,10 @@ it to yourself. On Linux and macOS, the on-demand service only accepts the user 
 - **Found a security problem?** Please report it privately, as [SECURITY.md](SECURITY.md) explains,
   not in a public issue.
 
+## Changelog
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## Developers
 
 Architecture, building, tests, checks and the manual GitHub workflows are in the
