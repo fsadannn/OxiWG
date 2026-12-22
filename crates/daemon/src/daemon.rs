@@ -324,6 +324,7 @@ impl Daemon {
                 connected_since: active.map(|a| a.since),
                 latency: active.and_then(|a| a.latency.clone()),
                 path: active.map(|a| a.path.clone()).unwrap_or_default(),
+                mtu: active.and_then(|a| a.session.mtu()),
                 summary: self.summary(&name),
                 settings,
                 name,

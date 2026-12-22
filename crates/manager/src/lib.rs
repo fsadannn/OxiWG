@@ -6,6 +6,7 @@
 mod endpoints;
 mod health;
 pub mod lan;
+mod mtu;
 mod plan;
 mod session;
 

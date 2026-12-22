@@ -75,6 +75,40 @@ impl TunnelStats {
     }
 }
 
+/// The MTU a tunnel runs with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TunnelMtu {
+    pub value: u16,
+    pub source: MtuSource,
+}
+
+/// `1420 (measured)`.
+impl fmt::Display for TunnelMtu {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let source = match self.source {
+            MtuSource::Config => "from the .conf",
+            MtuSource::Measured => "measured",
+            MtuSource::Adapter => "from the network adapter",
+            MtuSource::Default => "default",
+        };
+        write!(f, "{} ({source})", self.value)
+    }
+}
+
+/// Where a [`TunnelMtu`] comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MtuSource {
+    /// `MTU =` in the `.conf`.
+    Config,
+    /// Measured on the way to the server.
+    Measured,
+    /// The server didn't answer the measurement: from the network adapter's own MTU.
+    Adapter,
+    /// Nothing to go by.
+    Default,
+}
+
 /// What the service sees the same way for all three engines.
 pub trait TunnelBackend: Send {
     fn engine(&self) -> Engine;

@@ -422,6 +422,9 @@ fn print_status(tunnels: &[TunnelStatus]) {
         if !s.allowed_interfaces.is_empty() {
             println!("  allowed interfaces: {:?}", s.allowed_interfaces);
         }
+        if let Some(m) = &t.mtu {
+            println!("  MTU {m}");
+        }
         if let Some(l) = &t.latency {
             let rtt = match (l.rtt_us, &l.error) {
                 (Some(us), _) => format!(

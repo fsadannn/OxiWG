@@ -112,7 +112,8 @@ fn set_interface_metric(interface: u64, fam: ADDRESS_FAMILY) -> Result<()> {
 }
 
 /// Sets the IP MTU of an adapter for both families (the TAP adapter defaults to 1500, too big
-/// for WireGuard). A family that isn't active on the adapter is skipped.
+/// for WireGuard). A family that isn't active on the adapter is skipped, and IPv6 never goes
+/// below the 1280 it needs.
 pub(crate) fn set_ip_mtu(interface: u64, mtu: u16) -> Result<()> {
     for fam in [AF_INET, AF_INET6] {
         // SAFETY: plain-data structs initialized by the API itself.
@@ -124,7 +125,7 @@ pub(crate) fn set_ip_mtu(interface: u64, mtu: u16) -> Result<()> {
             if GetIpInterfaceEntry(&mut row) != NO_ERROR {
                 continue;
             }
-            row.NlMtu = u32::from(mtu);
+            row.NlMtu = u32::from(if fam == AF_INET6 { mtu.max(1280) } else { mtu });
             if fam == AF_INET {
                 row.SitePrefixLength = 0;
             }
@@ -523,19 +524,62 @@ pub(crate) fn tcp_connect(target: std::net::SocketAddr, timeout: std::time::Dura
     socket.connect_timeout(&target.into(), timeout)
 }
 
-/// One ICMP echo with the IP Helper API (no raw sockets needed).
+pub(crate) struct IcmpProbe;
+
+impl oxiwg_platform::PathProbe for IcmpProbe {
+    fn link_mtu(&self, interface: u64, v6: bool) -> Option<u32> {
+        // SAFETY: plain-data struct initialized by the API itself.
+        unsafe {
+            let mut row: MIB_IPINTERFACE_ROW = zeroed();
+            InitializeIpInterfaceEntry(&mut row);
+            row.Family = if v6 { AF_INET6 } else { AF_INET };
+            row.InterfaceLuid = luid(interface);
+            (GetIpInterfaceEntry(&mut row) == NO_ERROR).then_some(row.NlMtu)
+        }
+    }
+
+    fn echo(&self, target: IpAddr, size: u16, timeout: std::time::Duration) -> Result<std::time::Duration> {
+        // The API can't forbid Windows to fragment IPv6, so every size would seem to fit.
+        if target.is_ipv6() {
+            return Err(PlatformError::NotImplemented("measuring the path MTU over IPv6"));
+        }
+        // IPv4 and ICMP headers.
+        echo(target, Some(usize::from(size).saturating_sub(28)), timeout)
+    }
+}
+
 pub(crate) fn ping(target: IpAddr, timeout: std::time::Duration) -> Result<std::time::Duration> {
+    echo(target, None, timeout)
+}
+
+/// One ICMP echo with the IP Helper API (no raw sockets needed). `unfragmented`: carry that
+/// many bytes and don't let anyone fragment the packet (IPv4 only).
+fn echo(
+    target: IpAddr,
+    unfragmented: Option<usize>,
+    timeout: std::time::Duration,
+) -> Result<std::time::Duration> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::NetworkManagement::IpHelper::{
-        ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, Icmp6CreateFile, Icmp6SendEcho2, IcmpCloseHandle,
-        IcmpCreateFile, IcmpSendEcho,
+        ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IP_FLAG_DF, IP_OPTION_INFORMATION, Icmp6CreateFile,
+        Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
     };
     use windows_sys::Win32::Networking::WinSock::SOCKADDR_IN6;
 
-    const PAYLOAD: &[u8] = b"oxiwg-latency-probe-0123456789ab";
+    let mut payload = b"oxiwg-latency-probe-0123456789ab".to_vec();
+    if let Some(len) = unfragmented {
+        payload.resize(len, 0);
+    }
+    let options = IP_OPTION_INFORMATION {
+        Ttl: 128,
+        Tos: 0,
+        Flags: IP_FLAG_DF as u8,
+        OptionsSize: 0,
+        OptionsData: null_mut(),
+    };
     let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX).max(1);
     // Room for the reply struct, the echoed data and an ICMP error message.
-    let mut reply = vec![0u8; size_of::<ICMP_ECHO_REPLY>() + PAYLOAD.len() + 64];
+    let mut reply = vec![0u8; size_of::<ICMP_ECHO_REPLY>() + payload.len() + 64];
     let start = std::time::Instant::now();
     // SAFETY: handles are checked and closed; the buffers outlive the calls and their sizes
     // are passed; the reply is read only after the API reports one.
@@ -549,9 +593,9 @@ pub(crate) fn ping(target: IpAddr, timeout: std::time::Duration) -> Result<std::
                 let n = IcmpSendEcho(
                     h,
                     u32::from_ne_bytes(a.octets()),
-                    PAYLOAD.as_ptr().cast(),
-                    PAYLOAD.len() as u16,
-                    null(),
+                    payload.as_ptr().cast(),
+                    payload.len() as u16,
+                    if unfragmented.is_some() { &options } else { null() },
                     reply.as_mut_ptr().cast(),
                     reply.len() as u32,
                     ms,
@@ -579,8 +623,8 @@ pub(crate) fn ping(target: IpAddr, timeout: std::time::Duration) -> Result<std::
                     null(),
                     &src,
                     &dst,
-                    PAYLOAD.as_ptr().cast(),
-                    PAYLOAD.len() as u16,
+                    payload.as_ptr().cast(),
+                    payload.len() as u16,
                     null(),
                     reply.as_mut_ptr().cast(),
                     reply.len() as u32,

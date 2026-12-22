@@ -26,12 +26,14 @@ fn checksum(data: &[u8]) -> u16 {
     !(sum as u16)
 }
 
-/// Echo request: type, code, checksum, identifier, sequence, then a fixed payload.
-fn request(v6: bool, id: u16, seq: u16) -> Vec<u8> {
+/// Echo request: type, code, checksum, identifier, sequence, then a fixed payload, with zeros
+/// after it up to `len` bytes in all.
+fn request(v6: bool, id: u16, seq: u16, len: usize) -> Vec<u8> {
     let mut p = vec![if v6 { ECHO_REQUEST_V6 } else { ECHO_REQUEST_V4 }, 0, 0, 0];
     p.extend_from_slice(&id.to_be_bytes());
     p.extend_from_slice(&seq.to_be_bytes());
     p.extend_from_slice(b"oxiwg-latency-probe-0123456789ab");
+    p.resize(p.len().max(len), 0);
     if !v6 {
         let c = checksum(&p);
         p[2..4].copy_from_slice(&c.to_be_bytes());
@@ -63,6 +65,52 @@ impl Drop for Fd {
 }
 
 pub fn ping(target: IpAddr, timeout: Duration) -> Result<Duration> {
+    echo(target, None, timeout)
+}
+
+/// A ping in an IP packet of exactly `size` bytes (at least 80) that can't be fragmented.
+pub fn sized_ping(target: IpAddr, size: u16, timeout: Duration) -> Result<Duration> {
+    echo(target, Some(size), timeout)
+}
+
+/// Forbids fragmenting what the socket sends, also by this machine.
+fn dont_fragment(fd: &Fd, v6: bool) -> Result<()> {
+    // Linux: "probe" also ignores the path MTU the kernel remembers, which may be old.
+    #[cfg(target_os = "linux")]
+    let (level, name, value) = if v6 {
+        (
+            libc::IPPROTO_IPV6,
+            libc::IPV6_MTU_DISCOVER,
+            libc::IPV6_PMTUDISC_PROBE,
+        )
+    } else {
+        (libc::IPPROTO_IP, libc::IP_MTU_DISCOVER, libc::IP_PMTUDISC_PROBE)
+    };
+    // `IPV6_DONTFRAG` from macOS's netinet6/in6.h, which the libc crate lacks.
+    #[cfg(not(target_os = "linux"))]
+    let (level, name, value) = if v6 {
+        (libc::IPPROTO_IPV6, 62, 1)
+    } else {
+        (libc::IPPROTO_IP, libc::IP_DONTFRAG, 1)
+    };
+    let value: libc::c_int = value;
+    // SAFETY: `value` outlives the call; the option size matches.
+    let r = unsafe {
+        libc::setsockopt(
+            fd.0,
+            level,
+            name,
+            (&raw const value).cast(),
+            size_of::<libc::c_int>() as _,
+        )
+    };
+    if r < 0 {
+        return Err(PlatformError::Io(io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+fn echo(target: IpAddr, size: Option<u16>, timeout: Duration) -> Result<Duration> {
     let v6 = target.is_ipv6();
     let (family, proto) = if v6 {
         (libc::AF_INET6, libc::IPPROTO_ICMPV6)
@@ -75,11 +123,16 @@ pub fn ping(target: IpAddr, timeout: Duration) -> Result<Duration> {
         return Err(PlatformError::Io(io::Error::last_os_error()));
     }
     let fd = Fd(fd);
+    if size.is_some() {
+        dont_fragment(&fd, v6)?;
+    }
+    let ip_header = if v6 { 40 } else { 20 };
+    let len = size.map_or(0, |s| usize::from(s).saturating_sub(ip_header));
 
     static SEQ: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = (std::process::id() as u16) ^ 0x4f58;
-    let packet = request(v6, id, seq);
+    let packet = request(v6, id, seq, len);
 
     let start = Instant::now();
     // SAFETY: zeroed sockaddr structs are valid; each is filled for its family and passed with
@@ -162,9 +215,11 @@ mod tests {
 
     #[test]
     fn checksum_and_reply_matching() {
-        let p = request(false, 0x1234, 7);
+        let p = request(false, 0x1234, 7, 0);
         // A correct checksum makes the whole packet sum to zero.
         assert_eq!(checksum(&p), 0);
+        let p = request(false, 0x1234, 7, 1480);
+        assert_eq!((p.len(), checksum(&p)), (1480, 0));
         // An IPv4 reply: 20-byte header, then type 0 with our id and sequence.
         let mut reply = vec![0x45; 1];
         reply.resize(20, 0);

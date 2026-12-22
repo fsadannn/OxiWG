@@ -124,6 +124,19 @@ impl Routes for IpRoutes {
     }
 }
 
+pub struct IcmpProbe;
+
+impl oxiwg_platform::PathProbe for IcmpProbe {
+    fn link_mtu(&self, interface: u64, _: bool) -> Option<u32> {
+        let path = format!("/sys/class/net/{}/mtu", if_name(interface).ok()?);
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    fn echo(&self, target: IpAddr, size: u16, timeout: std::time::Duration) -> Result<std::time::Duration> {
+        oxiwg_platform::unix_sized_ping(target, size, timeout)
+    }
+}
+
 /// Per-interface DNS with systemd-resolved.
 #[derive(Debug, Default)]
 pub struct ResolvedDns {

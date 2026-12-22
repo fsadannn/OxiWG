@@ -58,6 +58,22 @@ fn route_args(route: &Route) -> Result<Vec<String>> {
     Ok(args)
 }
 
+pub struct IcmpProbe;
+
+impl oxiwg_platform::PathProbe for IcmpProbe {
+    fn link_mtu(&self, interface: u64, _: bool) -> Option<u32> {
+        // First line: "en0: flags=8863<UP,…> mtu 1500".
+        let out = run("ifconfig", &[&if_name(interface).ok()?]).ok()?;
+        let mut words = out.lines().next()?.split_whitespace();
+        words.find(|w| *w == "mtu")?;
+        words.next()?.parse().ok()
+    }
+
+    fn echo(&self, target: IpAddr, size: u16, timeout: std::time::Duration) -> Result<std::time::Duration> {
+        oxiwg_platform::unix_sized_ping(target, size, timeout)
+    }
+}
+
 impl Routes for RouteCmd {
     fn set_addresses(&mut self, interface: u64, addresses: &[IpNet]) -> Result<()> {
         let dev = if_name(interface)?;

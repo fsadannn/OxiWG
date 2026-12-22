@@ -78,6 +78,13 @@ For each engine:
 - [ ] With a host name as the tunnel's `Endpoint`, turn the kill switch on and off while connected: traffic
       comes back within a few seconds each time.
 
+- [ ] MTU, with no `MTU` line in the `.conf`: the window shows `1420 (measured)` on a normal network, or
+      `(from the network adapter)` if the server ignores pings or a local firewall blocks them. With
+      `MTU = 1300` added it shows `1300 (from the .conf)`. Each time, `netsh interface ipv4 show
+      subinterfaces` has the same number for the OxiWG adapter, on every engine.
+- [ ] MTU on a smaller network: `netsh interface ipv4 set subinterface "Wi-Fi" mtu=1400 store=active`, then
+      connect: it shows 1328, and big downloads and uploads work. Set it back to 1500 afterwards.
+
 ## 3. Reconnect
 
 - [ ] With the tunnel up, put the computer to sleep for a few minutes and wake it: the tunnel works
