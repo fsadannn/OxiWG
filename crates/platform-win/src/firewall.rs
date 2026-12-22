@@ -17,7 +17,7 @@ use std::net::IpAddr;
 use ipnet::IpNet;
 use std::ptr::{null, null_mut};
 
-use oxiwg_platform::{Firewall, FirewallPolicy, PlatformError, Result};
+use oxiwg_platform::{Firewall, FirewallPolicy, LOCAL_IPV6, PlatformError, Result};
 use tracing::{info, warn};
 use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, HANDLE};
 use windows_sys::Win32::NetworkManagement::WindowsFilteringPlatform::*;
@@ -91,7 +91,7 @@ fn rules(policy: &FirewallPolicy) -> Vec<Rule> {
             });
         }
     };
-    let any_rules = policy.kill_switch || policy.dns_servers.is_some();
+    let any_rules = !policy.is_noop();
     if any_rules {
         both(&mut out, false, 15, true, vec![Cond::Loopback]);
         both(&mut out, true, 15, true, vec![Cond::Loopback]);
@@ -208,6 +208,40 @@ fn rules(policy: &FirewallPolicy) -> Vec<Rule> {
         }
         both(&mut out, false, 0, false, vec![]);
         both(&mut out, true, 0, false, vec![]);
+    } else if policy.block_ipv6 {
+        // Outbound only, like the tunnel's IPv4. A blocked connect fails at once, so programs
+        // fall back to IPv4 without waiting.
+        let mut v6 = |weight, permit, conds| {
+            out.push(Rule {
+                family: Family::V6,
+                inbound: false,
+                weight,
+                permit,
+                conds,
+            });
+        };
+        for &i in std::iter::once(&policy.tunnel_interface).chain(&policy.allowed_interfaces) {
+            v6(12, true, vec![Cond::LocalInterface(i)]);
+        }
+        for ep in policy.allowed_endpoints.iter().filter(|e| e.is_ipv6()) {
+            v6(
+                12,
+                true,
+                vec![
+                    Cond::Protocol(IPPROTO_UDP),
+                    Cond::RemoteAddr(ep.ip()),
+                    Cond::RemotePort(ep.port()),
+                ],
+            );
+        }
+        for net in LOCAL_IPV6 {
+            v6(
+                12,
+                true,
+                vec![Cond::RemoteNet(net.parse().expect("valid constant"))],
+            );
+        }
+        v6(0, false, vec![]);
     }
     out
 }
@@ -487,6 +521,7 @@ impl Firewall for WfpFirewall {
             filters = r.len(),
             kill_switch = policy.kill_switch,
             dns = policy.dns_servers.is_some(),
+            ipv6_blocked = policy.block_ipv6,
             "WFP filters applied"
         );
         Ok(())

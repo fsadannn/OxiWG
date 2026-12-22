@@ -485,6 +485,44 @@ pub(crate) fn route_table() -> Result<Vec<oxiwg_platform::RouteEntry>> {
     Ok(out)
 }
 
+/// Opens (and closes) a TCP connection, sending the SYN only once. By default Windows sends it
+/// again after about a second, which hides a lost packet, and also up to twice more after a
+/// refusal, which makes a closed port look like loss.
+pub(crate) fn tcp_connect(target: std::net::SocketAddr, timeout: std::time::Duration) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SIO_TCP_INITIAL_RTO, TCP_INITIAL_RTO_DEFAULT_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS,
+        TCP_INITIAL_RTO_PARAMETERS, WSAIoctl,
+    };
+
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(target),
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )?;
+    let once = TCP_INITIAL_RTO_PARAMETERS {
+        Rtt: TCP_INITIAL_RTO_DEFAULT_RTT as u16,
+        MaxSynRetransmissions: TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS as u8,
+    };
+    let mut returned = 0u32;
+    // SAFETY: valid socket; the input struct and the out-parameter outlive this synchronous
+    // call. Failing only means the default retransmissions, so the result is ignored.
+    unsafe {
+        WSAIoctl(
+            socket.as_raw_socket() as _,
+            SIO_TCP_INITIAL_RTO,
+            (&raw const once).cast(),
+            size_of::<TCP_INITIAL_RTO_PARAMETERS>() as u32,
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+            None,
+        )
+    };
+    socket.connect_timeout(&target.into(), timeout)
+}
+
 /// One ICMP echo with the IP Helper API (no raw sockets needed).
 pub(crate) fn ping(target: IpAddr, timeout: std::time::Duration) -> Result<std::time::Duration> {
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;

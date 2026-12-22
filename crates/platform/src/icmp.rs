@@ -81,6 +81,7 @@ pub fn ping(target: IpAddr, timeout: Duration) -> Result<Duration> {
     let id = (std::process::id() as u16) ^ 0x4f58;
     let packet = request(v6, id, seq);
 
+    let start = Instant::now();
     // SAFETY: zeroed sockaddr structs are valid; each is filled for its family and passed with
     // its own size.
     let sent = unsafe {
@@ -113,7 +114,6 @@ pub fn ping(target: IpAddr, timeout: Duration) -> Result<Duration> {
             }
         }
     };
-    let start = Instant::now();
     if sent < 0 {
         return Err(PlatformError::Io(io::Error::last_os_error()));
     }

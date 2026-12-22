@@ -94,6 +94,10 @@ impl Platform for OsPlatform {
         net::ping(target, timeout)
     }
 
+    fn tcp_connect(&self, target: std::net::SocketAddr, timeout: std::time::Duration) -> std::io::Result<()> {
+        net::tcp_connect(target, timeout)
+    }
+
     fn diagnostic_commands(&self) -> &'static [&'static [&'static str]] {
         const PS: &str = "powershell";
         &[

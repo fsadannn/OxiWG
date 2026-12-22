@@ -3263,6 +3263,7 @@ dependencies = [
  "oxiwg-l2",
  "oxiwg-platform",
  "sha2",
+ "socket2",
  "tracing",
  "windows-sys 0.61.2",
  "wintun",
@@ -3318,6 +3319,7 @@ dependencies = [
  "rfd",
  "tray-icon",
  "windows-sys 0.61.2",
+ "zbus",
 ]
 
 [[package]]

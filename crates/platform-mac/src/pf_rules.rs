@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use oxiwg_platform::FirewallPolicy;
+use oxiwg_platform::{FirewallPolicy, LOCAL_IPV6};
 
 fn list<T: ToString>(items: &[T]) -> String {
     let items: Vec<String> = items.iter().map(ToString::to_string).collect();
@@ -69,6 +69,15 @@ pub fn ruleset(policy: &FirewallPolicy, tunnel: &str, allowed: &[String]) -> Str
         );
         rules.push("block drop out quick all".into());
     }
+    if policy.block_ipv6 && !policy.kill_switch {
+        rules.push(format!("pass out quick on {tunnel} inet6 all"));
+        rules.extend(allowed.iter().map(|i| format!("pass out quick on {i} inet6 all")));
+        let v6 = policy.allowed_endpoints.iter().filter(|e| e.is_ipv6());
+        rules.extend(v6.map(endpoint_rule));
+        rules.push(format!("pass out quick inet6 from any to {}", list(&LOCAL_IPV6)));
+        // Return, not drop: programs fall back to IPv4 at once instead of waiting.
+        rules.push("block return out quick inet6 all".into());
+    }
     rules.iter().map(|r| format!("{r}\n")).collect()
 }
 
@@ -88,6 +97,7 @@ mod tests {
             ],
             dns_servers: Some(vec!["10.0.0.1".parse().unwrap()]),
             allowed_networks: vec!["192.168.0.0/16".parse().unwrap(), "fe80::/10".parse().unwrap()],
+            block_ipv6: true,
         };
         let r = ruleset(&p, "utun5", &["en7".into()]);
         assert!(r.contains("pass out quick from any to { 192.168.0.0/16, fe80::/10 }"));
@@ -126,5 +136,26 @@ mod tests {
         assert!(!r.contains("block drop out quick all"));
         assert!(!r.contains("utun5"));
         assert!(r.contains("port 53"));
+    }
+
+    #[test]
+    fn blocks_ipv6_outside_an_ipv4_only_tunnel() {
+        let p = FirewallPolicy {
+            block_ipv6: true,
+            allowed_endpoints: vec![
+                "203.0.113.10:51820".parse().unwrap(),
+                "[2001:db8::1]:51820".parse().unwrap(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            ruleset(&p, "utun5", &["en7".into()]),
+            "pass out quick on lo0 all\n\
+             pass out quick on utun5 inet6 all\n\
+             pass out quick on en7 inet6 all\n\
+             pass out quick inet6 proto udp from any to 2001:db8::1 port 51820\n\
+             pass out quick inet6 from any to { fc00::/7, fe80::/10, ff00::/8 }\n\
+             block return out quick inet6 all\n"
+        );
     }
 }

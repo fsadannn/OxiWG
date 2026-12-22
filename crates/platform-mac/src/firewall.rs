@@ -65,6 +65,7 @@ impl Firewall for PfFirewall {
         info!(
             kill_switch = policy.kill_switch,
             dns = policy.dns_servers.is_some(),
+            ipv6_blocked = policy.block_ipv6,
             "pf rules applied"
         );
         Ok(())

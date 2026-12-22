@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use ipnet::IpNet;
 
-use oxiwg_platform::{Firewall, FirewallPolicy, Result};
+use oxiwg_platform::{Firewall, FirewallPolicy, LOCAL_IPV6, Result};
 use tracing::info;
 
 use crate::cmd::run_stdin;
@@ -84,6 +84,16 @@ pub fn ruleset(policy: &FirewallPolicy) -> String {
         rules
             .push("icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept".into());
     }
+    if policy.block_ipv6 && !policy.kill_switch {
+        for i in std::iter::once(&policy.tunnel_interface).chain(&policy.allowed_interfaces) {
+            rules.push(format!("oif {i} accept"));
+        }
+        let v6 = policy.allowed_endpoints.iter().filter(|e| e.is_ipv6());
+        rules.extend(v6.map(endpoint_rule));
+        rules.push(format!("ip6 daddr {} accept", set(&LOCAL_IPV6)));
+        // Reject, not drop: programs fall back to IPv4 at once instead of waiting.
+        rules.push("meta nfproto ipv6 reject with icmpv6 type admin-prohibited".into());
+    }
     let policy_word = if policy.kill_switch { "drop" } else { "accept" };
     let body: String = rules.iter().map(|r| format!("        {r}\n")).collect();
     // Creating and deleting first makes the replace work whether or not the table exists, in one transaction.
@@ -110,6 +120,7 @@ impl Firewall for NftFirewall {
         info!(
             kill_switch = policy.kill_switch,
             dns = policy.dns_servers.is_some(),
+            ipv6_blocked = policy.block_ipv6,
             "nftables rules applied"
         );
         Ok(())
@@ -146,9 +157,12 @@ mod tests {
             allowed_endpoints: vec!["203.0.113.10:51820".parse().unwrap()],
             dns_servers: Some(vec!["10.0.0.1".parse().unwrap()]),
             allowed_networks: vec!["192.168.0.0/16".parse().unwrap(), "fe80::/10".parse().unwrap()],
+            block_ipv6: true,
         };
         let r = ruleset(&p);
         assert!(r.contains("policy drop;"));
+        // The kill switch blocks IPv6 already.
+        assert!(!r.contains("reject"));
         assert!(r.contains("ip daddr { 192.168.0.0/16 } accept"));
         assert!(r.contains("ip6 daddr { fe80::/10 } accept"));
         assert!(r.contains("oif 9 accept") && r.contains("oif 12 accept"));
@@ -172,5 +186,34 @@ mod tests {
         let r = ruleset(&p);
         assert!(r.contains("policy accept;"));
         assert!(!r.contains("oif 0 accept"));
+        assert!(!r.contains("reject"));
+    }
+
+    #[test]
+    fn blocks_ipv6_outside_an_ipv4_only_tunnel() {
+        let p = FirewallPolicy {
+            block_ipv6: true,
+            tunnel_interface: 9,
+            allowed_interfaces: vec![12],
+            allowed_endpoints: vec![
+                "203.0.113.10:51820".parse().unwrap(),
+                "[2001:db8::1]:51820".parse().unwrap(),
+            ],
+            ..Default::default()
+        };
+        assert!(!p.is_noop());
+        let r = ruleset(&p);
+        assert!(r.contains("policy accept;"));
+        let reject = r.find("meta nfproto ipv6 reject").unwrap();
+        for allowed in [
+            "oif 9 accept",
+            "oif 12 accept",
+            "ip6 daddr 2001:db8::1 udp dport 51820 accept",
+            "ip6 daddr { fc00::/7, fe80::/10, ff00::/8 } accept",
+        ] {
+            assert!(r.find(allowed).unwrap() < reject, "{allowed}");
+        }
+        // IPv4 is the tunnel's business.
+        assert!(!r.contains("ip daddr"));
     }
 }

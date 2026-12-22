@@ -74,3 +74,23 @@ fn endpoints() {
     assert!("2001:db8::1:51820".parse::<Endpoint>().is_err());
     assert!(":51820".parse::<Endpoint>().is_err());
 }
+
+#[test]
+fn ipv4_only_full_tunnels_leave_ipv6_out() {
+    let leaves_out = |allowed: &str| {
+        let k = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        format!("[Interface]\nPrivateKey={k}\n[Peer]\nPublicKey={k}\nAllowedIPs={allowed}\n")
+            .parse::<TunnelConfig>()
+            .unwrap()
+            .leaves_ipv6_out()
+    };
+    assert!(leaves_out("0.0.0.0/0"));
+    assert!(leaves_out("0.0.0.0/1, 128.0.0.0/1"));
+    assert!(leaves_out("0.0.0.0/0, fd00::/64"));
+    assert!(!leaves_out("0.0.0.0/0, ::/0"));
+    assert!(!leaves_out("0.0.0.0/0, ::/1, 8000::/1"));
+    // Split tunnels: the rest is meant to stay outside.
+    assert!(!leaves_out("10.0.0.0/8"));
+    assert!(!leaves_out("0.0.0.0/1"));
+    assert!(!leaves_out("::/0"));
+}
