@@ -4,7 +4,7 @@
 # Tick "usage_log" for the usage-log build (`cargo xtask dist-log`): local usage log, verbose
 # mode and zip export; its archive ends in -usagelog.
 # Each platform's archive shows up under the run's "Artifacts"; Windows also gets its setup
-# program (oxiwg-<version>-windows-x64-setup.exe, NSIS, preinstalled on the runner). With
+# program (oxiwg-<version>-windows-x64-setup.exe, NSIS, preinstalled on the windows-2022 runner). With
 # "release_tag" set (e.g. v0.1.0), a DRAFT GitHub Release with that tag is also created with every
 # archive and the setup program attached; check it and press Publish on the Releases page. The
 # tag must be "v" + the workspace version in Cargo.toml, which the installer uses for upgrades.
@@ -44,8 +44,9 @@ jobs:
       # Built from the input: a job-level `if` can't read `matrix`, which made this file
       # invalid. `cargo xtask dist` builds Windows with a static C runtime, so the .exe files
       # need no Visual C++ redistributable.
+      # windows-2022, not windows-latest: the Windows Server 2025 image has no NSIS.
       matrix:
-        include: ${{ fromJSON(inputs.platforms == 'all' && '[{"name":"windows-x64","os":"windows-latest","target":"x86_64-pc-windows-msvc"},{"name":"linux-x64","os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"name":"macos-arm64","os":"macos-latest","target":"aarch64-apple-darwin"}]' || '[{"name":"windows-x64","os":"windows-latest","target":"x86_64-pc-windows-msvc"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'all' && '[{"name":"windows-x64","os":"windows-2022","target":"x86_64-pc-windows-msvc"},{"name":"linux-x64","os":"ubuntu-latest","target":"x86_64-unknown-linux-gnu"},{"name":"macos-arm64","os":"macos-latest","target":"aarch64-apple-darwin"}]' || '[{"name":"windows-x64","os":"windows-2022","target":"x86_64-pc-windows-msvc"}]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # Fail early, before building, if the tag and Cargo.toml's version disagree.

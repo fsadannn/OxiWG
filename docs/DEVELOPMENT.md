@@ -181,7 +181,7 @@ in `third-party/README.md`. The Rust crates' notices come from `cargo about` wit
 ### Windows installer (`cargo xtask dist --installer`)
 
 With `--installer`, a Windows `dist`/`dist-log` also turns the folder into a setup program with
-[NSIS](https://nsis.sourceforge.io) 3.08 or newer (preinstalled on GitHub's Windows runners; `apt install
+[NSIS](https://nsis.sourceforge.io) 3.08 or newer (preinstalled on GitHub's `windows-2022` runner, not on `windows-latest`; `apt install
 nsis` or `brew install makensis` builds the same installer on Linux or macOS):
 `dist/oxiwg-<version>-windows-x64[-usagelog]-setup.exe`. The script is
 [`installer/windows/oxiwg.nsi`](../installer/windows/oxiwg.nsi). The xtask passes it the version and a
