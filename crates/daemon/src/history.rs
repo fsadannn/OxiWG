@@ -1,5 +1,9 @@
 //! Connection history: one entry per connection (or failed attempt), kept in a small JSON file
 //! next to the tunnels folder. Newest first, at most [`MAX_ENTRIES`].
+//!
+//! The tunnel that is up is kept apart, in `active.json`: if the service finds one there when
+//! it starts, the last run ended without closing it, and it goes into the history as
+//! [`Outcome::Interrupted`](oxiwg_ipc::Outcome::Interrupted).
 
 use std::path::{Path, PathBuf};
 
@@ -11,6 +15,7 @@ pub const MAX_ENTRIES: usize = 200;
 #[derive(Debug)]
 pub struct History {
     path: PathBuf,
+    active: PathBuf,
     entries: Vec<HistoryEntry>,
 }
 
@@ -25,17 +30,44 @@ impl History {
             }),
             Err(_) => Vec::new(),
         };
-        History { path, entries }
+        let active = dir.join("active.json");
+        let mut history = History {
+            path,
+            active,
+            entries,
+        };
+        match std::fs::read(&history.active).map(|b| serde_json::from_slice::<HistoryEntry>(&b)) {
+            Ok(Ok(entry)) => {
+                warn!(name = %entry.tunnel, engine = ?entry.engine, "the last run ended with this tunnel up");
+                history.add(entry);
+            }
+            Ok(Err(_)) => history.remove_active(),
+            Err(_) => {}
+        }
+        history
     }
 
     pub fn entries(&self) -> &[HistoryEntry] {
         &self.entries
     }
 
+    /// Adds a connection that ended (or never started); no tunnel is up any more.
     pub fn add(&mut self, entry: HistoryEntry) {
         self.entries.insert(0, entry);
         self.entries.truncate(MAX_ENTRIES);
         self.save();
+        self.remove_active();
+    }
+
+    /// Notes the tunnel that is up, as it should appear if the service never gets to close it.
+    pub fn set_active(&self, entry: &HistoryEntry) {
+        if let Err(e) = write(&self.active, entry) {
+            warn!(path = %self.active.display(), error = %e, "could not note the active tunnel");
+        }
+    }
+
+    fn remove_active(&self) {
+        let _ = std::fs::remove_file(&self.active);
     }
 
     pub fn clear(&mut self) {
@@ -44,18 +76,24 @@ impl History {
     }
 
     fn save(&self) {
-        let result = serde_json::to_vec(&self.entries)
-            .map_err(std::io::Error::other)
-            .and_then(|json| {
-                if let Some(dir) = self.path.parent() {
-                    std::fs::create_dir_all(dir)?;
-                }
-                std::fs::write(&self.path, json)
-            });
-        if let Err(e) = result {
+        if let Err(e) = write(&self.path, &self.entries) {
             warn!(path = %self.path.display(), error = %e, "could not save the history");
         }
     }
+}
+
+/// Writes `value` as JSON through a temporary file, so a power cut can't leave half a file.
+fn write(path: &Path, value: &impl serde::Serialize) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(&serde_json::to_vec(value).map_err(std::io::Error::other)?)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, path)
 }
 
 #[cfg(test)]
@@ -75,6 +113,23 @@ mod tests {
             reconnects: 0,
             outcome: Outcome::Disconnected,
         }
+    }
+
+    #[test]
+    fn a_tunnel_left_up_shows_as_interrupted() {
+        let dir = std::env::temp_dir().join(format!("oxiwg-history-active-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut left = entry(1);
+        left.outcome = Outcome::Interrupted;
+        History::open(&dir).set_active(&left);
+        assert_eq!(History::open(&dir).entries(), [left.clone()]);
+        assert_eq!(History::open(&dir).entries().len(), 1, "only once");
+        // Closed normally: nothing left over.
+        let mut h = History::open(&dir);
+        h.set_active(&left);
+        h.add(entry(2));
+        assert_eq!(History::open(&dir).entries().len(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

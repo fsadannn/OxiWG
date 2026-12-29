@@ -35,6 +35,13 @@ installed service), not `oxiwg-service up`.
 .\oxiwg-service.exe up my-tunnel.conf kernel        # WireGuardNT
 ```
 
+Changing engines, from the window with a tunnel up (Kernel → Userspace → TAP → Kernel, also after hours
+connected):
+
+- [ ] Each change reconnects and browsing works. The log has `engine down: done` and `engine up: done`.
+- [ ] Restart Windows with the tunnel up: the history shows it as _Service stopped_ (or _Interrupted_).
+- [ ] Connect with Wi-Fi off, then turn it on: it connects by itself.
+
 For each engine:
 
 - [ ] `%ProgramFiles%\OxiWG\lib` holds the DLLs; only administrators can write there.

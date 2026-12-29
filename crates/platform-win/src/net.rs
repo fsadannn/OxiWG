@@ -9,7 +9,8 @@ use oxiwg_config::DnsSetting;
 use oxiwg_platform::{Dns, PlatformError, Result, Route, Routes};
 use tracing::debug;
 use windows_sys::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_NOT_FOUND, ERROR_OBJECT_ALREADY_EXISTS, NO_ERROR, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_HOST_UNREACHABLE, ERROR_NETWORK_UNREACHABLE, ERROR_NOT_FOUND,
+    ERROR_OBJECT_ALREADY_EXISTS, NO_ERROR, WIN32_ERROR,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ConvertInterfaceLuidToGuid, CreateIpForwardEntry2, CreateUnicastIpAddressEntry, DNS_INTERFACE_SETTINGS,
@@ -29,6 +30,7 @@ fn check(code: WIN32_ERROR, what: &str) -> Result<()> {
     match code {
         NO_ERROR => Ok(()),
         ERROR_ACCESS_DENIED => Err(PlatformError::PermissionDenied),
+        ERROR_NETWORK_UNREACHABLE | ERROR_HOST_UNREACHABLE => Err(PlatformError::NoNetwork),
         c => Err(PlatformError::Other(format!(
             "{what}: Windows error {c} ({})",
             std::io::Error::from_raw_os_error(c as i32)

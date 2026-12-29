@@ -1,6 +1,6 @@
 use std::fmt;
 use std::net::IpAddr;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ipnet::IpNet;
 use oxiwg_config::{Key, TunnelConfig};
@@ -124,6 +124,10 @@ pub trait TunnelBackend: Send {
     /// of being on-link, and the adapter's addresses may differ from the `.conf`.
     fn ethernet_link(&self) -> Option<EthernetLink> {
         None
+    }
+    /// Longest [`up`](Self::up) may take before the engine counts as stuck.
+    fn up_limit(&self) -> Duration {
+        Duration::from_secs(60)
     }
 }
 

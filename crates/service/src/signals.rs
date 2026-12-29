@@ -40,7 +40,16 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
     use std::time::Duration;
 
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW, WM_ENDSESSION,
+        WNDCLASSW, WS_OVERLAPPED,
+    };
+
+    /// How long Windows is kept waiting for the tunnel to come down when it shuts down; it
+    /// allows about 5 s.
+    const SHUTDOWN_GRACE: Duration = Duration::from_millis(4500);
 
     static STOP: OnceLock<(SyncSender<()>, Mutex<Receiver<()>>)> = OnceLock::new();
 
@@ -59,7 +68,60 @@ mod imp {
         1
     }
 
+    unsafe extern "system" fn window(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        // `wparam` is 0 when another program cancelled the shutdown.
+        if msg == WM_ENDSESSION && wparam != 0 {
+            tracing::info!("Windows is shutting down or the user is signing out");
+            let _ = channel().0.try_send(());
+            // Windows may end the process as soon as this returns.
+            std::thread::sleep(SHUTDOWN_GRACE);
+            return 0;
+        }
+        // SAFETY: the arguments Windows passed.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    /// A hidden window that hears about Windows shutting down: the console handler doesn't, as
+    /// Windows skips it in programs that load user32.dll or gdi32.dll.
+    fn watch_session_end() {
+        std::thread::spawn(|| {
+            let class: Vec<u16> = "OxiWGServiceSession\0".encode_utf16().collect();
+            // SAFETY: plain-data structs and a NUL-terminated name that outlive the calls; the
+            // window belongs to this thread, which pumps its messages.
+            unsafe {
+                let mut wc: WNDCLASSW = std::mem::zeroed();
+                wc.lpfnWndProc = Some(window);
+                wc.lpszClassName = class.as_ptr();
+                RegisterClassW(&wc);
+                let hwnd = CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    WS_OVERLAPPED,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+                if hwnd.is_null() {
+                    let error = std::io::Error::last_os_error();
+                    tracing::warn!(%error, "can't tell when Windows shuts down");
+                    return;
+                }
+                let mut msg: MSG = std::mem::zeroed();
+                while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                    DispatchMessageW(&msg);
+                }
+            }
+        });
+    }
+
     pub fn block() {
+        watch_session_end();
         channel();
         // SAFETY: `handler` is a valid handler for the whole life of the process.
         unsafe { SetConsoleCtrlHandler(Some(handler), 1) };

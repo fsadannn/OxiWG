@@ -542,6 +542,19 @@ pub(crate) fn banners(app: &App) -> Option<Element<'_, Message>> {
 }
 
 fn empty_state(app: &App) -> Element<'_, Message> {
+    // Not "No tunnels yet": the service just hasn't answered.
+    if !app.loaded && app.service_error.is_none() {
+        return column![
+            icons::logo(110.0),
+            text("Waiting for the service…").size(24).font(BOLD),
+            text("Your tunnels will show up as soon as it answers.")
+                .size(14)
+                .color(MUTED),
+        ]
+        .spacing(14)
+        .align_x(Alignment::Center)
+        .into();
+    }
     let mut col = column![
         icons::logo(110.0),
         text("No tunnels yet").size(24).font(BOLD),

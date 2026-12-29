@@ -490,6 +490,16 @@ impl TapDevice {
         }
     }
 
+    /// Longest [`open`](Self::open) should take: with no adapter it runs the installer first.
+    /// Repairing a broken driver runs it too, but there it only takes a few seconds.
+    pub fn open_limit() -> Duration {
+        if tap_adapters().is_empty() {
+            INSTALL_TIMEOUT + ADAPTER_WAIT + Duration::from_secs(30)
+        } else {
+            Duration::from_secs(90)
+        }
+    }
+
     /// Tries each adapter in turn; on failure, why each one failed.
     fn open_first(
         adapters: &[String],

@@ -369,7 +369,9 @@ pub fn log_files(dir: &Path) -> Vec<(PathBuf, u64, SystemTime)> {
             matches!(p.extension().and_then(|x| x.to_str()), Some("jsonl" | "log"))
         })
         .filter_map(|e| {
-            let m = e.metadata().ok()?;
+            // Not `e.metadata()`: on Windows that is the folder's copy, which stays as it was when
+            // the file was opened while the file is still being written.
+            let m = fs::metadata(e.path()).ok()?;
             Some((e.path(), m.len(), m.modified().unwrap_or(UNIX_EPOCH)))
         })
         .collect();

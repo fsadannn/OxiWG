@@ -18,17 +18,24 @@ type Log = Arc<Mutex<Vec<String>>>;
 #[derive(Clone, Default)]
 struct Fake {
     log: Log,
+    /// Makes `down` fail, or take this long.
+    fail_down: Arc<Mutex<bool>>,
+    slow_down: Arc<Mutex<std::time::Duration>>,
+    /// Offers the TAP engine too.
+    has_tap: Arc<Mutex<bool>>,
+    /// No route to the server.
+    offline: Arc<Mutex<bool>>,
     /// Makes `up` fail, to simulate a broken engine or network.
     fail_up: Arc<Mutex<bool>>,
     /// Bytes the engine that is up has moved each way; a new engine starts from zero.
     traffic: Arc<Mutex<u64>>,
 }
 
-struct FakeBackend(Fake, Option<String>);
+struct FakeBackend(Fake, Option<String>, Engine);
 
 impl TunnelBackend for FakeBackend {
     fn engine(&self) -> Engine {
-        Engine::Userspace
+        self.2
     }
     fn up(&mut self, c: &TunnelConfig) -> Result<()> {
         if *self.0.fail_up.lock().unwrap() {
@@ -41,6 +48,10 @@ impl TunnelBackend for FakeBackend {
         Ok(())
     }
     fn down(&mut self) -> Result<()> {
+        std::thread::sleep(*self.0.slow_down.lock().unwrap());
+        if *self.0.fail_down.lock().unwrap() {
+            return Err(PlatformError::Other("driver error".into()));
+        }
         let addr = self.1.take().unwrap_or_default();
         self.0.log.lock().unwrap().push(format!("down {addr}"));
         Ok(())
@@ -61,7 +72,8 @@ impl TunnelBackend for FakeBackend {
 }
 
 struct Nop;
-impl Routes for Nop {
+struct FakeRoutes(Arc<Mutex<bool>>);
+impl Routes for FakeRoutes {
     fn set_addresses(&mut self, _: u64, _: &[IpNet]) -> Result<()> {
         Ok(())
     }
@@ -72,6 +84,9 @@ impl Routes for Nop {
         Ok(())
     }
     fn physical_route_to(&self, _: std::net::IpAddr) -> Result<Route> {
+        if *self.0.lock().unwrap() {
+            return Err(PlatformError::NoNetwork);
+        }
         Ok(Route {
             destination: "0.0.0.0/0".parse().unwrap(),
             gateway: None,
@@ -110,17 +125,19 @@ impl Firewall for FakeFirewall {
 impl Platform for Fake {
     /// Kernel is preferred but its driver is "missing", so "auto" must fall back to Userspace.
     fn engines(&self) -> &'static [Engine] {
+        if *self.has_tap.lock().unwrap() {
+            return &[Engine::Kernel, Engine::Userspace, Engine::Tap];
+        }
         &[Engine::Kernel, Engine::Userspace]
     }
     fn backend(&self, e: Engine) -> Result<Box<dyn TunnelBackend>> {
         match e {
-            Engine::Userspace => Ok(Box::new(FakeBackend(self.clone(), None))),
+            Engine::Userspace | Engine::Tap => Ok(Box::new(FakeBackend(self.clone(), None, e))),
             Engine::Kernel => Err(PlatformError::MissingDriver("wireguard module".into())),
-            other => Err(PlatformError::EngineUnavailable(other)),
         }
     }
     fn routes(&self) -> Box<dyn Routes> {
-        Box::new(Nop)
+        Box::new(FakeRoutes(self.offline.clone()))
     }
     fn dns(&self) -> Box<dyn Dns> {
         Box::new(Nop)
@@ -155,7 +172,7 @@ fn fixture(test: &str) -> Fixture {
     let dir = std::env::temp_dir().join(format!("oxiwg-daemon-{test}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let fake = Fake::default();
-    let daemon = Daemon::new(Box::new(fake.clone()), Store::open(&dir).unwrap());
+    let daemon = Daemon::new(Box::new(fake.clone()), Store::open(dir.join("tunnels")).unwrap());
     Fixture { daemon, fake, dir }
 }
 
@@ -221,7 +238,7 @@ fn import_validates_name_and_config() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(f.dir.join("home.conf"))
+        let mode = std::fs::metadata(f.dir.join("tunnels/home.conf"))
             .unwrap()
             .permissions()
             .mode();
@@ -472,4 +489,94 @@ fn history_keeps_the_bytes_from_before_a_live_settings_change() {
     assert_eq!(ours.len(), 1, "one session: {ours:?}");
     assert_eq!((ours[0].rx_bytes, ours[0].tx_bytes), (5070, 5070));
     f.daemon.shutdown();
+}
+
+fn history(d: &Daemon) -> Vec<oxiwg_ipc::HistoryEntry> {
+    match d.handle(Request::History) {
+        Response::History { entries } => entries,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn change_engine(d: &Daemon, engine: Engine) -> Response {
+    let settings = TunnelSettings {
+        engine: Some(engine),
+        ..Default::default()
+    };
+    d.handle(Request::SetSettings {
+        name: "t".into(),
+        settings,
+    })
+}
+
+#[test]
+fn engine_change_goes_on_when_the_old_engine_fails_to_close() {
+    let f = fixture("fail-down");
+    *f.fake.has_tap.lock().unwrap() = true;
+    import(&f.daemon, "t", "10.9.0.2/32");
+    ok(&f.daemon, Request::Connect { name: "t".into() });
+    *f.fake.fail_down.lock().unwrap() = true;
+    assert_eq!(change_engine(&f.daemon, Engine::Tap), Response::Ok);
+    assert_eq!(status(&f.daemon)[0].state, TunnelState::Connected);
+}
+
+#[test]
+fn status_answers_while_an_engine_is_slow_to_close() {
+    let f = fixture("slow-down");
+    import(&f.daemon, "t", "10.9.0.2/32");
+    ok(&f.daemon, Request::Connect { name: "t".into() });
+    *f.fake.slow_down.lock().unwrap() = std::time::Duration::from_secs(4);
+    std::thread::scope(|s| {
+        s.spawn(|| ok(&f.daemon, Request::Disconnect));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let started = Instant::now();
+        let t = status(&f.daemon);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        assert_eq!((t.len(), t[0].state), (1, TunnelState::Connecting));
+    });
+    assert_eq!(status(&f.daemon)[0].state, TunnelState::Disconnected);
+}
+
+#[test]
+fn connects_by_itself_once_there_is_a_network() {
+    let f = fixture("offline");
+    import(&f.daemon, "t", "10.9.0.2/32");
+    *f.fake.offline.lock().unwrap() = true;
+    let e = err(&f.daemon, Request::Connect { name: "t".into() });
+    assert!(e.contains("no network connection"), "{e}");
+    assert_eq!(status(&f.daemon)[0].state, TunnelState::Connecting);
+    let later = |mins: u64| Instant::now() + std::time::Duration::from_secs(60 * mins);
+    f.daemon.tick(later(1));
+    assert_eq!(status(&f.daemon)[0].state, TunnelState::Connecting);
+    assert_eq!(history(&f.daemon).len(), 1, "one failed attempt, not one per try");
+    assert!(f.fake.log.lock().unwrap().is_empty(), "no adapter is created");
+    *f.fake.offline.lock().unwrap() = false;
+    f.daemon.tick(later(2));
+    let t = &status(&f.daemon)[0];
+    assert_eq!((t.state, &t.error), (TunnelState::Connected, &None));
+    ok(&f.daemon, Request::Disconnect);
+
+    // Disconnecting stops the wait.
+    *f.fake.offline.lock().unwrap() = true;
+    err(&f.daemon, Request::Connect { name: "t".into() });
+    ok(&f.daemon, Request::Disconnect);
+    *f.fake.offline.lock().unwrap() = false;
+    f.daemon.tick(later(3));
+    let t = &status(&f.daemon)[0];
+    assert_eq!((t.state, &t.error), (TunnelState::Disconnected, &None));
+}
+
+#[test]
+fn a_run_that_ends_without_closing_the_tunnel_is_in_the_history() {
+    let f = fixture("interrupted");
+    import(&f.daemon, "t", "10.9.0.2/32");
+    ok(&f.daemon, Request::Connect { name: "t".into() });
+    // Like a restarted computer: a new service starts with nothing closed.
+    let next = Daemon::new(
+        Box::new(f.fake.clone()),
+        Store::open(f.dir.join("tunnels")).unwrap(),
+    );
+    let h = history(&next);
+    assert_eq!(h.len(), 1);
+    assert_eq!(h[0].outcome, oxiwg_ipc::Outcome::Interrupted);
 }

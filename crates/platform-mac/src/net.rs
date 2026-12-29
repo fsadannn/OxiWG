@@ -131,7 +131,12 @@ impl Routes for RouteCmd {
 
     fn physical_route_to(&self, dest: IpAddr) -> Result<Route> {
         let family = if dest.is_ipv4() { "-inet" } else { "-inet6" };
-        let out = run("route", &["-n", "get", family, &dest.to_string()])?;
+        let out = match run("route", &["-n", "get", family, &dest.to_string()]) {
+            Err(PlatformError::Other(m)) if m.contains("not in table") => {
+                return Err(PlatformError::NoNetwork);
+            }
+            r => r?,
+        };
         let field = |key: &str| {
             out.lines()
                 .find_map(|l| l.trim().strip_prefix(key).map(|v| v.trim().to_owned()))

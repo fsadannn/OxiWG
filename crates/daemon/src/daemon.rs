@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant, SystemTime};
 
 use oxiwg_ipc::{
@@ -40,6 +40,26 @@ pub const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
 /// How often the LAN's router is looked up: the machine may move to another network.
 const GATEWAY_LOOKUP: Duration = Duration::from_secs(30);
 
+/// How often the note about the tunnel that is up (see [`History::set_active`]) is refreshed.
+const ACTIVE_NOTE: Duration = Duration::from_secs(60);
+
+/// How long a `Status` request waits for a connect or disconnect in progress before
+/// answering without it.
+const STATUS_PATIENCE: Duration = Duration::from_secs(1);
+
+/// How long [`Daemon::shutdown`] waits for an operation in progress: longer than an engine may
+/// take to close.
+const SHUTDOWN_PATIENCE: Duration = Duration::from_secs(15);
+
+const NO_NETWORK: &str = "there is no network connection; OxiWG will connect as soon as there is one";
+
+/// A tunnel to connect once there is a network.
+struct Waiting {
+    name: String,
+    attempt: u32,
+    next: Instant,
+}
+
 struct Active {
     name: String,
     settings: TunnelSettings,
@@ -60,6 +80,7 @@ struct Active {
     /// Watching for a handshake after the last one went stale.
     silence: Option<Silence>,
     next_ping: Instant,
+    next_note: Instant,
     /// What the next usage summary covers.
     #[cfg(feature = "usage-log")]
     usage: crate::usage::Window,
@@ -70,12 +91,15 @@ struct State {
     active: Option<Active>,
     /// Last connect or reconnect error per tunnel, until it connects again.
     errors: HashMap<String, String>,
+    waiting: Option<Waiting>,
 }
 
 pub struct Daemon {
     platform: Box<dyn Platform>,
     store: Store,
     state: Mutex<State>,
+    /// The tunnel being connected, disconnected or rebuilt, for a `Status` that can't wait.
+    working: Mutex<Option<String>>,
     summaries: Mutex<HashMap<String, TunnelSummary>>,
     history: Mutex<History>,
     /// Last `Status` request, for [`LATENCY_WATCH`].
@@ -161,6 +185,7 @@ impl Daemon {
             platform,
             store,
             state: Mutex::new(State::default()),
+            working: Mutex::new(None),
             summaries: Mutex::new(HashMap::new()),
             status_seen: Mutex::new(None),
             generation: Mutex::new(0),
@@ -186,6 +211,51 @@ impl Daemon {
     fn lock(&self) -> MutexGuard<'_, State> {
         // A panic while holding the lock must not take the whole service down.
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Like [`lock`](Self::lock), giving up after `patience`.
+    fn lock_for(&self, patience: Duration) -> Option<MutexGuard<'_, State>> {
+        let deadline = Instant::now() + patience;
+        loop {
+            match self.state.try_lock() {
+                Ok(g) => return Some(g),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) if Instant::now() >= deadline => return None,
+                Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(20)),
+            }
+        }
+    }
+
+    /// Says which tunnel is being worked on. Call with the state locked, before anything that
+    /// may take long.
+    fn set_working(&self, name: &str) {
+        *self.working.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_owned());
+    }
+
+    /// The answer to `Status` while something else holds the state: every stored tunnel, with
+    /// the one being worked on as connecting.
+    fn busy_status(&self, listing: Vec<(String, TunnelSettings)>) -> Response {
+        let working = self.working.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let tunnels = listing
+            .into_iter()
+            .map(|(name, settings)| TunnelStatus {
+                state: if working.as_ref() == Some(&name) {
+                    TunnelState::Connecting
+                } else {
+                    TunnelState::Disconnected
+                },
+                stats: None,
+                error: None,
+                connected_since: None,
+                latency: None,
+                path: Vec::new(),
+                mtu: None,
+                summary: self.summary(&name),
+                settings,
+                name,
+            })
+            .collect();
+        Response::Status { tunnels }
     }
 
     /// Wakes the clients waiting in [`wait_change`](Self::wait_change).
@@ -301,7 +371,9 @@ impl Daemon {
     fn status(&self) -> Outcome {
         *self.status_seen.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
         let listing = self.listing()?;
-        let state = self.lock();
+        let Some(state) = self.lock_for(STATUS_PATIENCE) else {
+            return Ok(self.busy_status(listing));
+        };
         let mut tunnels = Vec::new();
         for (name, stored) in listing {
             let active = state.active.as_ref().filter(|a| a.name == name);
@@ -317,6 +389,7 @@ impl Daemon {
                         TunnelState::Reconnecting
                     }
                     Some(_) => TunnelState::Connected,
+                    None if state.waiting.as_ref().is_some_and(|w| w.name == name) => TunnelState::Connecting,
                     None => TunnelState::Disconnected,
                 },
                 stats: active.and_then(|a| a.session.stats().ok()),
@@ -429,6 +502,7 @@ impl Daemon {
         if state.active.as_ref().is_some_and(|a| a.name == name) {
             self.take_down(&mut state, EndReason::Removed)?;
         }
+        state.waiting.take_if(|w| w.name == name);
         self.store.remove(name).map_err(|e| e.to_string())?;
         self.summaries
             .lock()
@@ -449,7 +523,7 @@ impl Daemon {
             .set_settings(name, settings)
             .map_err(|e| e.to_string())?;
         let mut state = self.lock();
-        let State { active, errors } = &mut *state;
+        let State { active, errors, .. } = &mut *state;
         let Some(a) = active.as_mut().filter(|a| a.name == name) else {
             return Ok(Response::Ok);
         };
@@ -472,6 +546,7 @@ impl Daemon {
             info!(%name, "engine changed; reconnecting");
             return self.connect_as(name, EndReason::SettingsChanged);
         }
+        self.set_working(name);
         let old = std::mem::replace(&mut a.settings, settings.clone());
         match a.session.update_options(&options(settings)) {
             Ok(rebuilt) => {
@@ -505,8 +580,24 @@ impl Daemon {
         self.connect_as(name, EndReason::Replaced)
     }
 
+    /// Tries again to connect the tunnel that waits for a network, when due; `true` if what a
+    /// client shows changed.
+    fn retry_waiting(&self, now: Instant) -> bool {
+        let name = match &self.lock().waiting {
+            Some(w) if now >= w.next => w.name.clone(),
+            _ => return false,
+        };
+        let _ = self.connect_when(&name, EndReason::Replaced, true);
+        !self.lock().waiting.as_ref().is_some_and(|w| w.name == name)
+    }
+
     /// Connects `name`; a tunnel that is up goes down first, recorded as `replaced`.
     fn connect_as(&self, name: &str, replaced: EndReason) -> Outcome {
+        self.connect_when(name, replaced, false)
+    }
+
+    /// `retry`: only if `name` still waits for a network, and quietly if there is none yet.
+    fn connect_when(&self, name: &str, replaced: EndReason, retry: bool) -> Outcome {
         let config = self.store.config(name).map_err(|e| e.to_string())?;
         let settings = self.store.settings(name).map_err(|e| e.to_string())?;
         // "Auto" tries the system's engines in order of preference, skipping the ones whose
@@ -516,10 +607,20 @@ impl Daemon {
             None => self.platform.engines().to_vec(),
         };
         let mut state = self.lock();
-        if state.active.is_some() {
-            self.take_down(&mut state, replaced)?;
+        // Checked with the state locked: the user may have disconnected it meanwhile.
+        if retry && !state.waiting.as_ref().is_some_and(|w| w.name == name) {
+            return Ok(Response::Ok);
+        }
+        let waited = state.waiting.take().filter(|_| retry);
+        self.set_working(name);
+        if state.active.is_some()
+            && let Err(error) = self.take_down(&mut state, replaced)
+        {
+            // Whatever is left of the old one, staying without any tunnel doesn't help.
+            warn!(%name, %error, "the previous tunnel did not close cleanly; connecting anyway");
         }
         let mut last_error = String::from("this system offers no engine");
+        let mut no_network = false;
         let started = Instant::now();
         for (i, &engine) in candidates.iter().enumerate() {
             match TunnelSession::up(self.platform.as_ref(), name, &config, engine, &options(&settings)) {
@@ -541,6 +642,9 @@ impl Daemon {
                         "took_ms": started.elapsed().as_millis() as u64,
                     });
                     state.errors.remove(name);
+                    if waited.is_some() {
+                        info!(%name, "the network is back; connected");
+                    }
                     state.active = Some(Active {
                         name: name.to_owned(),
                         settings,
@@ -557,9 +661,11 @@ impl Daemon {
                         server: HopTracker::default(),
                         silence: None,
                         next_ping: Instant::now(),
+                        next_note: Instant::now(),
                         #[cfg(feature = "usage-log")]
                         usage: crate::usage::Window::default(),
                     });
+                    self.note_active(&mut state, Instant::now());
                     return Ok(Response::Ok);
                 }
                 Err(e @ (PlatformError::MissingDriver(_) | PlatformError::EngineUnavailable(_)))
@@ -571,6 +677,11 @@ impl Daemon {
                     });
                     last_error = e.to_string();
                 }
+                Err(PlatformError::NoNetwork) if settings.reconnect => {
+                    last_error = NO_NETWORK.into();
+                    no_network = true;
+                    break;
+                }
                 Err(e) => {
                     last_error = e.to_string();
                     warn!(%name, %engine, error = %last_error, "could not connect");
@@ -579,6 +690,19 @@ impl Daemon {
             }
         }
         state.errors.insert(name.to_owned(), last_error.clone());
+        if no_network {
+            let attempt = waited.as_ref().map_or(0, |w| w.attempt + 1);
+            state.waiting = Some(Waiting {
+                name: name.to_owned(),
+                attempt,
+                next: Instant::now() + backoff(attempt),
+            });
+            // Said and recorded once, not on every try.
+            if waited.is_some() {
+                return Err(last_error);
+            }
+            info!(%name, "no network; waiting for it to connect");
+        }
         oxiwg_reports::usage!("connect_failed", {
             "tunnel": name,
             "engines": candidates.iter().map(ToString::to_string).collect::<Vec<_>>(),
@@ -602,7 +726,12 @@ impl Daemon {
     }
 
     fn disconnect(&self) -> Outcome {
-        self.take_down(&mut self.lock(), EndReason::Disconnected)?;
+        let mut state = self.lock();
+        if let Some(w) = state.waiting.take() {
+            info!(name = %w.name, "no longer waiting for a network");
+            state.errors.remove(&w.name);
+        }
+        self.take_down(&mut state, EndReason::Disconnected)?;
         Ok(Response::Ok)
     }
 
@@ -612,6 +741,7 @@ impl Daemon {
             return Ok(());
         };
         info!(name = %a.name, "disconnecting");
+        self.set_working(&a.name);
         let (rx_bytes, tx_bytes) = a.session.stats().map_or((0, 0), |s| {
             s.peers
                 .iter()
@@ -659,18 +789,49 @@ impl Daemon {
     /// tunnel's next check is due.
     pub fn tick(&self, now: Instant) {
         // Both, whatever the first says.
-        if self.tick_inner(now) | self.check_silence(now) {
+        if self.tick_inner(now) | self.check_silence(now) | self.retry_waiting(now) {
             self.bump();
         }
+    }
+
+    /// Keeps the note of the tunnel that is up current, every [`ACTIVE_NOTE`].
+    fn note_active(&self, state: &mut State, now: Instant) {
+        let Some(a) = state.active.as_mut().filter(|a| now >= a.next_note) else {
+            return;
+        };
+        a.next_note = now + ACTIVE_NOTE;
+        let (rx_bytes, tx_bytes) = a.session.stats().map_or((0, 0), |s| {
+            s.peers
+                .iter()
+                .fold((0, 0), |(r, t), p| (r + p.rx_bytes, t + p.tx_bytes))
+        });
+        self.history().set_active(&HistoryEntry {
+            tunnel: a.name.clone(),
+            engine: Some(a.session.engine()),
+            started: a.since,
+            ended: SystemTime::now(),
+            rx_bytes,
+            tx_bytes,
+            reconnects: a.reconnects,
+            outcome: EndReason::Interrupted,
+        });
     }
 
     /// The health check; `true` if what a client shows changed (reconnecting, errors).
     fn tick_inner(&self, now: Instant) -> bool {
         let mut state = self.lock();
-        let State { active, errors } = &mut *state;
+        self.note_active(&mut state, now);
+        let State { active, errors, .. } = &mut *state;
         let Some(a) = active.as_mut().filter(|a| now >= a.next_check) else {
             return false;
         };
+        self.set_working(&a.name);
+        if a.session.engine_stuck()
+            && let Ok(backend) = self.platform.backend(a.session.engine())
+        {
+            info!(name = %a.name, "trying again with a new engine");
+            a.session.replace_engine(backend);
+        }
         let before = (a.reconnecting, a.reconnects, errors.get(&a.name).cloned());
         let wall = SystemTime::now();
         let result = if a.reconnecting {
@@ -731,7 +892,7 @@ impl Daemon {
     /// Follows up a stale handshake; `true` if what a client shows changed.
     fn check_silence(&self, now: Instant) -> bool {
         let mut state = self.lock();
-        let State { active, errors } = &mut *state;
+        let State { active, errors, .. } = &mut *state;
         let Some(a) = active.as_mut().filter(|a| !a.reconnecting) else {
             return false;
         };
@@ -940,9 +1101,15 @@ impl Daemon {
         }
     }
 
-    /// Brings the active tunnel down. Call before exiting.
+    /// Brings the active tunnel down. Call before exiting. If something stuck holds the state,
+    /// it returns without doing so: exiting is what frees the network then.
     pub fn shutdown(&self) {
-        if let Err(e) = self.take_down(&mut self.lock(), EndReason::ServiceStopped) {
+        let Some(mut state) = self.lock_for(SHUTDOWN_PATIENCE) else {
+            warn!("an operation is stuck; stopping without closing the tunnel");
+            return;
+        };
+        state.waiting = None;
+        if let Err(e) = self.take_down(&mut state, EndReason::ServiceStopped) {
             warn!(error = %e, "error while shutting down");
         }
     }

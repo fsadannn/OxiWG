@@ -58,7 +58,7 @@ fn init_logging(to_file: bool) {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(f) = std::fs::File::create(&path) {
+        if let Ok(f) = diag::new_log(&path) {
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)

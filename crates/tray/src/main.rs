@@ -165,6 +165,8 @@ pub(crate) struct App {
     interfaces: Vec<NetInterface>,
     /// `None` while the service answers; otherwise why it doesn't.
     service_error: Option<String>,
+    /// The service sent its tunnels at least once: an empty list means there are none.
+    loaded: bool,
     /// How the service runs, once it has said so.
     mode: Option<ServiceMode>,
     /// An elevated call in progress, described for the window.
@@ -245,6 +247,7 @@ impl App {
             engines: Vec::new(),
             interfaces: Vec::new(),
             service_error: None,
+            loaded: false,
             mode: None,
             busy: None,
             auto_started: false,
@@ -320,6 +323,9 @@ impl App {
             (Some(_), _) => (Look::Warning, "Service not running".to_owned()),
             (None, Some(t)) if t.state == TunnelState::Reconnecting => {
                 (Look::Warning, format!("Reconnecting: {}", t.name))
+            }
+            (None, Some(t)) if t.state == TunnelState::Connecting => {
+                (Look::Warning, format!("Connecting: {}", t.name))
             }
             (None, Some(t)) => (Look::Connected, format!("Connected: {}", t.name)),
             (None, None) => (Look::Idle, "Disconnected".to_owned()),
@@ -505,6 +511,7 @@ impl App {
                     self.error = None;
                 }
                 self.tunnels = t;
+                self.loaded = true;
                 self.service_error = None;
                 self.sample_speeds();
                 self.refresh_tray();
