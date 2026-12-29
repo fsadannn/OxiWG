@@ -5,6 +5,28 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Connects by itself when the network is back.** Connecting without a network (just after turning the
+  computer on, for example) now says so and keeps trying until there is one, if _Reconnect_ is on.
+  Before, it failed with a system error and stopped.
+- The history shows a tunnel that was up when the computer restarted or lost power, as _Interrupted_.
+- The service keeps the logs of its last three runs, and the diagnostics report includes them.
+
+### Changed
+
+- **Windows:** the tunnel is closed properly when Windows shuts down or the user signs out.
+
+### Fixed
+
+- An engine that never finished closing or starting could leave the computer without DNS and OxiWG not
+  answering until a restart, for example after changing a tunnel's engine. OxiWG now gives up on it
+  after a while, frees the network and says what happened.
+- Changing the engine left the tunnel disconnected if the previous engine reported an error while closing.
+- The window said "No tunnels yet" when the service was busy.
+- **Windows, usage-log build:** the size of the usage log left out what was written since the service
+  started.
+
 ## [0.1.4] - 2026-12-22
 
 ### Added

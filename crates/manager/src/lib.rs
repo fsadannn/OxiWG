@@ -4,6 +4,7 @@
 //! If a step fails, what was already applied is undone. Teardown runs in reverse order.
 
 mod endpoints;
+mod guarded;
 mod health;
 pub mod lan;
 mod mtu;

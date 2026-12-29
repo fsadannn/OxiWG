@@ -8,6 +8,7 @@ use oxiwg_platform::{
 use tracing::{info, warn};
 
 use crate::endpoints::{Endpoints, system_lookup};
+use crate::guarded::Guarded;
 use crate::mtu::MtuFinder;
 use crate::{Health, HealthMonitor, HealthPolicy, NetPlan, plan};
 
@@ -53,7 +54,7 @@ pub struct TunnelSession {
     mtu_finder: MtuFinder,
     mtu: Option<TunnelMtu>,
     options: SessionOptions,
-    backend: Box<dyn TunnelBackend>,
+    backend: Guarded,
     routes: Box<dyn Routes>,
     dns: Box<dyn Dns>,
     firewall: Box<dyn Firewall>,
@@ -96,7 +97,7 @@ impl TunnelSession {
             mtu_finder: MtuFinder::new(platform.path_probe()),
             mtu: None,
             options: options.clone(),
-            backend: platform.backend(engine)?,
+            backend: Guarded::new(platform.backend(engine)?),
             routes: platform.routes(),
             dns: platform.dns(),
             firewall: platform.firewall(),
@@ -118,6 +119,15 @@ impl TunnelSession {
     fn bring_up(&mut self, refresh: bool) -> Result<()> {
         let (mut config, endpoints) = self.endpoints.resolve(&self.config, refresh, system_lookup);
         self.server = endpoints.first().map(|e| e.ip());
+        // Without a network there is no point in creating the adapter. When not even the
+        // server's name resolves, any public address tells whether there is one.
+        let has_endpoint = config.peers.iter().any(|p| p.endpoint.is_some());
+        let probe = self
+            .server
+            .or_else(|| has_endpoint.then(|| std::net::Ipv4Addr::new(1, 1, 1, 1).into()));
+        if let Some(Err(e @ PlatformError::NoNetwork)) = probe.map(|ip| self.routes.physical_route_to(ip)) {
+            return Err(e);
+        }
         // The physical route is queried before adding ours.
         let physical = |s: &Self, ip| s.routes.physical_route_to(ip);
         let routes = &self.routes;
@@ -298,6 +308,17 @@ impl TunnelSession {
         self.health.reset(SystemTime::now());
         info!(name = %self.name, "tunnel reconnected");
         Ok(())
+    }
+
+    /// The engine never returned from a call: rebuilding needs [`replace_engine`](Self::replace_engine) first.
+    pub fn engine_stuck(&self) -> bool {
+        self.backend.is_stuck()
+    }
+
+    /// Gives the session a new engine in place of a stuck one; the next
+    /// [`reconnect`](Self::reconnect) brings it up. The firewall stays as it is.
+    pub fn replace_engine(&mut self, backend: Box<dyn TunnelBackend>) {
+        self.backend = Guarded::new(backend);
     }
 
     /// Applies new options to the tunnel that is up. Only `reconnect` changed: nothing to

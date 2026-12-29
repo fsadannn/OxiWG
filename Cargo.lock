@@ -3146,6 +3146,7 @@ dependencies = [
  "oxiwg-manager",
  "oxiwg-platform",
  "oxiwg-reports",
+ "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tracing",

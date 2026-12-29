@@ -75,7 +75,13 @@ SID lets in every interactive user. `GetConfig` returns private keys, so this is
   endpoint (the Windows pipe's first instance is created in `Listener::bind`), so a second service
   exits with "already running" without touching the kill switch of the one that is running. The
   helper and the Windows service log to
-  `oxiwg-service.log` next to the tunnels folder.
+  `oxiwg-service.log` next to the tunnels folder; the last three runs' logs are kept as
+  `oxiwg-service.1.log` (newest) to `.3.log`.
+- An engine's `up` and `down` run on their own thread with a time limit (`manager/src/guarded.rs`), as
+  they end in driver calls nothing can cancel. `Status` never waits for them: while the state is locked
+  it answers with the tunnel being worked on as connecting.
+- The tunnel that is up is noted in `active.json`, refreshed every minute. If the service finds it on
+  start, the last run ended without closing the tunnel, and it goes into `history.json` as interrupted.
 
 ### Per-platform notes
 

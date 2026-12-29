@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::Duration;
 
 use oxiwg_config::TunnelConfig;
 use oxiwg_platform::{Device, Engine, EthernetLink, PlatformError, Result, TunnelBackend, TunnelStats};
@@ -38,6 +39,7 @@ pub struct UserspaceBackend {
     engine: Option<UserspaceEngine>,
     device: Option<Arc<dyn Device>>,
     interface_index: Option<u64>,
+    up_limit: Option<Duration>,
 }
 
 impl std::fmt::Debug for UserspaceBackend {
@@ -62,7 +64,14 @@ impl UserspaceBackend {
             engine: None,
             device: None,
             interface_index: None,
+            up_limit: None,
         }
+    }
+
+    /// Overrides [`TunnelBackend::up_limit`], for a device that takes long to create.
+    pub fn with_up_limit(mut self, limit: Duration) -> Self {
+        self.up_limit = Some(limit);
+        self
     }
 }
 
@@ -124,5 +133,9 @@ impl TunnelBackend for UserspaceBackend {
 
     fn ethernet_link(&self) -> Option<EthernetLink> {
         self.link.clone()
+    }
+
+    fn up_limit(&self) -> Duration {
+        self.up_limit.unwrap_or(Duration::from_secs(60))
     }
 }

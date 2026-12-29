@@ -36,7 +36,7 @@ pub const PROTOCOL_VERSION: u16 = if cfg!(feature = "usage-log") {
 };
 
 /// Version of the messages every build has.
-const BASE_VERSION: u16 = 8;
+const BASE_VERSION: u16 = 9;
 
 /// Largest frame accepted, length field excluded. A diagnostics report is the biggest
 /// message, well under this.
@@ -455,6 +455,9 @@ pub enum Outcome {
     ServiceStopped,
     /// A setting that needs a new session (the engine) changed; it connected again.
     SettingsChanged,
+    /// The service ended without closing it (the computer lost power or was restarted, a crash);
+    /// noticed on the next start.
+    Interrupted,
     /// It could not connect.
     Failed { error: String },
 }
@@ -473,6 +476,7 @@ mod outcome_serde {
                 Removed,
                 ServiceStopped,
                 SettingsChanged,
+                Interrupted,
                 Failed { error: String },
             }
 
@@ -484,6 +488,7 @@ mod outcome_serde {
                         Outcome::Removed => $name::Removed,
                         Outcome::ServiceStopped => $name::ServiceStopped,
                         Outcome::SettingsChanged => $name::SettingsChanged,
+                        Outcome::Interrupted => $name::Interrupted,
                         Outcome::Failed { error } => $name::Failed { error },
                     }
                 }
@@ -497,6 +502,7 @@ mod outcome_serde {
                         $name::Removed => Outcome::Removed,
                         $name::ServiceStopped => Outcome::ServiceStopped,
                         $name::SettingsChanged => Outcome::SettingsChanged,
+                        $name::Interrupted => Outcome::Interrupted,
                         $name::Failed { error } => Outcome::Failed { error },
                     }
                 }

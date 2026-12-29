@@ -108,7 +108,12 @@ impl Routes for IpRoutes {
 
     fn physical_route_to(&self, dest: IpAddr) -> Result<Route> {
         let fam = if dest.is_ipv4() { "-4" } else { "-6" };
-        let out = run("ip", &[fam, "-j", "route", "get", &dest.to_string()])?;
+        let out = match run("ip", &[fam, "-j", "route", "get", &dest.to_string()]) {
+            Err(PlatformError::Other(m)) if m.contains("Network is unreachable") => {
+                return Err(PlatformError::NoNetwork);
+            }
+            r => r?,
+        };
         let got: Vec<RouteGet> = serde_json::from_str(&out)
             .map_err(|e| PlatformError::Other(format!("`ip route get` output: {e}")))?;
         let got = got

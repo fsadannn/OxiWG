@@ -45,20 +45,23 @@ impl Platform for OsPlatform {
             })))),
             Engine::Kernel => Ok(Box::new(kernel::KernelBackend::new(ADAPTER_NAME))),
             // Installs TAP-Windows6 with the embedded installer if the driver is missing.
-            Engine::Tap => Ok(Box::new(UserspaceBackend::with_engine(
-                Engine::Tap,
-                Box::new(|config| {
-                    let mtu = config.interface.mtu.unwrap_or(DEFAULT_MTU);
-                    let link = oxiwg_l2::ethernet_link(&config.interface.addresses);
-                    let tap = TapDevice::open(mtu, &link)?;
-                    let luid = Some(tap.luid());
-                    Ok(CreatedDevice {
-                        device: Arc::new(oxiwg_l2::EthernetDevice::new(tap, &link)) as Arc<dyn Device>,
-                        index: luid,
-                        link: Some(link),
-                    })
-                }),
-            ))),
+            Engine::Tap => Ok(Box::new(
+                UserspaceBackend::with_engine(
+                    Engine::Tap,
+                    Box::new(|config| {
+                        let mtu = config.interface.mtu.unwrap_or(DEFAULT_MTU);
+                        let link = oxiwg_l2::ethernet_link(&config.interface.addresses);
+                        let tap = TapDevice::open(mtu, &link)?;
+                        let luid = Some(tap.luid());
+                        Ok(CreatedDevice {
+                            device: Arc::new(oxiwg_l2::EthernetDevice::new(tap, &link)) as Arc<dyn Device>,
+                            index: luid,
+                            link: Some(link),
+                        })
+                    }),
+                )
+                .with_up_limit(TapDevice::open_limit()),
+            )),
         }
     }
 

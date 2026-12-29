@@ -18,6 +18,7 @@ fn outcome(o: &Outcome) -> (Color, String) {
         Outcome::Removed => (MUTED, "Removed".into()),
         Outcome::ServiceStopped => (AMBER, "Service stopped".into()),
         Outcome::SettingsChanged => (COPPER, "Engine changed".into()),
+        Outcome::Interrupted => (AMBER, "Interrupted".into()),
         Outcome::Failed { .. } => (RED, "Failed".into()),
     }
 }

@@ -5,7 +5,7 @@
 
 use std::fmt::Write as _;
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -18,8 +18,29 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(20);
 /// Last lines of the service log that go into the report.
 const LOG_LINES: usize = 600;
 
+/// Logs of earlier runs kept next to the current one (`oxiwg-service.1.log` is the newest),
+/// and how many of their last lines go into the report.
+const OLD_LOGS: u32 = 3;
+const OLD_LOG_LINES: usize = 200;
+
 /// Newest crash reports copied whole into the report; older ones are only listed.
 const CRASHES_IN_FULL: usize = 3;
+
+fn old_log(log: &Path, n: u32) -> PathBuf {
+    log.with_extension(format!("{n}.log"))
+}
+
+/// Starts a new log at `path`, keeping the ones of the last [`OLD_LOGS`] runs: after a restart,
+/// the log of the run that failed is the one that matters.
+pub fn new_log(path: &Path) -> std::io::Result<std::fs::File> {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > 0) {
+        for n in (1..OLD_LOGS).rev() {
+            let _ = std::fs::rename(old_log(path, n), old_log(path, n + 1));
+        }
+        let _ = std::fs::rename(path, old_log(path, 1));
+    }
+    std::fs::File::create(path)
+}
 
 pub fn report(daemon: &Daemon, mode: ServiceMode, log: &Path) -> String {
     let mut out = String::new();
@@ -43,6 +64,10 @@ pub fn report(daemon: &Daemon, mode: ServiceMode, log: &Path) -> String {
 
     section(&mut out, &format!("Service log ({})", log.display()));
     out.push_str(&log_tail(log, LOG_LINES));
+    for old in (1..=OLD_LOGS).map(|n| old_log(log, n)).filter(|p| p.exists()) {
+        section(&mut out, &format!("Earlier service log ({})", old.display()));
+        out.push_str(&log_tail(&old, OLD_LOG_LINES));
+    }
 
     let crashes = oxiwg_reports::crash::list(&crate::crash_dir());
     section(
@@ -179,6 +204,26 @@ pub fn log_tail(path: &Path, lines: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earlier_logs_are_kept() {
+        let dir = std::env::temp_dir().join(format!("oxiwg-logs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("oxiwg-service.log");
+        for run in 0..6 {
+            use std::io::Write as _;
+            new_log(&path)
+                .unwrap()
+                .write_all(format!("run {run}\n").as_bytes())
+                .unwrap();
+        }
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(read("oxiwg-service.log"), "run 5\n");
+        assert_eq!(read("oxiwg-service.1.log"), "run 4\n");
+        assert_eq!(read("oxiwg-service.3.log"), "run 2\n");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 4);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn log_tail_keeps_the_last_lines() {

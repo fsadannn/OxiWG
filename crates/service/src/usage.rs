@@ -59,7 +59,7 @@ pub fn init_logging(to_file: bool) {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            std::fs::File::create(&path).ok()
+            crate::diag::new_log(&path).ok()
         })
         .flatten();
     let main = match file {

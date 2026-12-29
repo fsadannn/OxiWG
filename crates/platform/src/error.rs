@@ -8,6 +8,9 @@ pub enum PlatformError {
     EngineUnavailable(Engine),
     #[error("missing driver or library: {0}")]
     MissingDriver(String),
+    /// Nothing leads to the VPN server: no Wi-Fi or cable yet.
+    #[error("there is no network connection")]
+    NoNetwork,
     #[error("administrator privileges are required")]
     PermissionDenied,
     #[error("not implemented yet: {0}")]
