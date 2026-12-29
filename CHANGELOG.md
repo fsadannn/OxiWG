@@ -5,6 +5,8 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-29
+
 ### Added
 
 - **Connects by itself when the network is back.** Connecting without a network (just after turning the
