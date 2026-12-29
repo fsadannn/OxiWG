@@ -425,6 +425,30 @@ lost on a path that fits exactly 1320. The result is kept per server and route f
 measurement (settings changes) or can't do it (the kill switch blocks pings). On Windows the size of IPv6
 pings can't be controlled, so a server reached over IPv6 always uses the adapter's MTU.
 
+### Parallel encryption (`parallel-crypto`)
+
+Optional and **off by default**, releases included: `cargo build --release -p oxiwg-service --features
+parallel-crypto`. It affects Userspace and TAP, which share `oxiwg-engine`; the Kernel engine encrypts in
+the driver. With it, up to three helper threads per direction encrypt and decrypt whole batches
+(`crates/engine/src/parallel.rs`), and the thread that sends or writes them takes the results in the order
+they were read, so packets are never reordered. It is adaptive: the helpers start when one thread spends
+over half its time on packets, and stop when traffic falls to half of what it handled alone. The rest of
+the time they sleep. Decryption is parallel only on Linux: elsewhere a receive returns one datagram, too
+little to share.
+
+It is off because encryption is rarely what limits a tunnel. Measured on 4 virtual CPUs, 1420-byte packets:
+
+| Case                                               | Off         | On          |
+| -------------------------------------------------- | ----------- | ----------- |
+| Linux, whole tunnel over real TUN adapters, TCP    | 5.5 Gbit/s  | 4.9 Gbit/s  |
+| Linux, encrypt and send only, nothing else running | 11 Gbit/s   | 22 Gbit/s   |
+| Windows, two engines without adapters, batches     | 2.6 Gbit/s  | 3.0 Gbit/s  |
+| Windows, the same, one packet at a time            | 2.3 Gbit/s  | 2.2 Gbit/s  |
+| Windows, encrypt and send only                     | 3.3 Gbit/s  | 4.4 Gbit/s  |
+
+Idle, at 100 Mbit/s and at 1 Gbit/s the CPU use is about the same. Two engines and their load
+share the CPUs in the whole-tunnel cases, so a computer with more cores could gain more there.
+
 ### The boringtun fork
 
 The userspace engine uses [boringtun-oxiwg](https://github.com/fsadannn/boringtun-oxiwg), our fork of

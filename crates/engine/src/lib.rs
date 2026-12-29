@@ -12,6 +12,8 @@ mod batch;
 /// The kernel refuses `UDP_SEGMENT` sends with more segments than this.
 const MAX_GSO_SEGMENTS: usize = 64;
 mod engine;
+#[cfg(feature = "parallel-crypto")]
+mod parallel;
 #[cfg(target_os = "linux")]
 mod sockopt;
 

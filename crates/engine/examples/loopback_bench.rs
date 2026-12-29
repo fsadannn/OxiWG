@@ -4,11 +4,14 @@
 //! Windows with Linux).
 //!
 //! ```text
-//! cargo run --release -p oxiwg-engine --example loopback_bench -- [secs] [packet size] [window]
+//! cargo run --release -p oxiwg-engine --example loopback_bench -- [secs] [packet size] [window] [batch] [send only: 1]
 //! ```
 //!
 //! A sends synthetic IPv4/UDP packets to B, keeping at most `window` packets in flight (sent
-//! but not yet delivered), like a transport with a fixed window. Prints one JSON line.
+//! but not yet delivered), like a transport with a fixed window. `batch` is how many packets A's
+//! device hands over per read, like Linux's segmentation offload (about 45) or a busy Wintun
+//! ring (up to 64). With "send only", B stops after the handshake: what A alone can encrypt and
+//! send, with nobody else using the CPU. Prints one JSON line.
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -20,7 +23,7 @@ use base64::engine::general_purpose::STANDARD;
 use boringtun::x25519::{PublicKey, StaticSecret};
 use oxiwg_config::TunnelConfig;
 use oxiwg_engine::{EngineOptions, UserspaceEngine};
-use oxiwg_platform::{Device, Result};
+use oxiwg_platform::{Device, PacketBatch, Result};
 
 #[derive(Default)]
 struct Counters {
@@ -34,6 +37,7 @@ struct Counters {
 struct Source {
     packet: Vec<u8>,
     window: u64,
+    batch: u64,
     c: Arc<Counters>,
 }
 
@@ -53,6 +57,18 @@ impl Device for Source {
         self.c.sent.fetch_add(1, Ordering::Relaxed);
         buf[..self.packet.len()].copy_from_slice(&self.packet);
         Ok(self.packet.len())
+    }
+    fn read_packets(&self, batch: &mut PacketBatch) -> Result<()> {
+        batch.clear();
+        let room = self.packet.len().max(1500);
+        for _ in 0..self.batch {
+            let n = self.read_packet(batch.spare(room))?;
+            if n == 0 {
+                break;
+            }
+            batch.commit(n);
+        }
+        Ok(())
     }
     fn write_packet(&self, _: &[u8]) -> Result<()> {
         Ok(())
@@ -112,6 +128,8 @@ fn main() {
     let secs = args.next().unwrap_or(5);
     let size = args.next().unwrap_or(1420) as usize;
     let window = args.next().unwrap_or(1024);
+    let batch = args.next().unwrap_or(1);
+    let send_only = args.next().unwrap_or(0) != 0;
     let local = || EngineOptions {
         bind_ip: Some("127.0.0.1".parse().unwrap()),
     };
@@ -136,13 +154,28 @@ fn main() {
     .unwrap();
     let source = Source {
         packet: ipv4_udp(size),
-        window,
+        window: if send_only { u64::MAX } else { window },
+        batch,
         c: c.clone(),
     };
     let a = UserspaceEngine::start(&a_conf, Arc::new(source), local()).unwrap();
 
     // Warm up (handshake), then measure.
     std::thread::sleep(Duration::from_secs(1));
+    if send_only {
+        b.stop();
+        let (tx0, t0) = (a.stats().peers[0].tx_bytes, Instant::now());
+        std::thread::sleep(Duration::from_secs(secs));
+        let (tx, dt) = (a.stats().peers[0].tx_bytes - tx0, t0.elapsed().as_secs_f64());
+        c.stop.store(true, Ordering::Relaxed);
+        a.stop();
+        println!(
+            "{{\"os\":\"{}\",\"send_only\":true,\"size\":{size},\"batch\":{batch},\"secs\":{dt:.2},\"mbit\":{:.1}}}",
+            std::env::consts::OS,
+            tx as f64 * 8.0 / dt / 1e6,
+        );
+        return;
+    }
     // Packets lost on the way never complete the window; let the source refill it.
     let (p0, b0, t0) = (
         c.delivered.load(Ordering::Relaxed),
@@ -170,7 +203,7 @@ fn main() {
     a.stop();
     b.stop();
     println!(
-        "{{\"os\":\"{}\",\"size\":{size},\"window\":{window},\"secs\":{dt:.2},\"pps\":{:.0},\"mbit\":{:.1},\"stalls\":{stalls}}}",
+        "{{\"os\":\"{}\",\"size\":{size},\"window\":{window},\"batch\":{batch},\"secs\":{dt:.2},\"pps\":{:.0},\"mbit\":{:.1},\"stalls\":{stalls}}}",
         std::env::consts::OS,
         (p1 - p0) as f64 / dt,
         (b1 - b0) as f64 * 8.0 / dt / 1e6,

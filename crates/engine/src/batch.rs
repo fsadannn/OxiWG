@@ -189,6 +189,12 @@ impl RecvBatch {
         Ok(self.got.len())
     }
 
+    /// Total length of what the last [`recv`](Self::recv) returned.
+    #[cfg(feature = "parallel-crypto")]
+    pub fn bytes(&self) -> usize {
+        self.got.iter().map(|r| r.len).sum()
+    }
+
     /// Calls `f` with each datagram of the last [`recv`](Self::recv) and its sender.
     pub fn for_each(&self, mut f: impl FnMut(&[u8], SocketAddr)) {
         for (r, buf) in self.got.iter().zip(&self.bufs) {
@@ -207,19 +213,27 @@ impl RecvBatch {
 /// Sends `data`, a run of datagrams of `segment` bytes each (the last may be shorter), to
 /// `to` with one `sendmsg` using UDP GSO.
 pub fn send_segments(socket: &UdpSocket, data: &[u8], segment: usize, to: SocketAddr) -> io::Result<()> {
+    send_pieces(socket, &[io::IoSlice::new(data)], segment, to)
+}
+
+/// Like [`send_segments`], with the run spread over several buffers.
+pub fn send_pieces(
+    socket: &UdpSocket,
+    data: &[io::IoSlice<'_>],
+    segment: usize,
+    to: SocketAddr,
+) -> io::Result<()> {
     let (mut addr, addr_len) = from_std(to);
-    let mut iov = libc::iovec {
-        iov_base: data.as_ptr() as *mut libc::c_void,
-        iov_len: data.len(),
-    };
+    let len: usize = data.iter().map(|d| d.len()).sum();
     let mut cmsg = [0u64; CMSG_SPACE / 8];
     // SAFETY: msghdr is plain data; all zeros is valid.
     let mut msg: libc::msghdr = unsafe { zeroed() };
     msg.msg_name = (&mut addr as *mut libc::sockaddr_storage).cast();
     msg.msg_namelen = addr_len;
-    msg.msg_iov = &mut iov;
-    msg.msg_iovlen = 1;
-    if data.len() > segment {
+    // IoSlice has the layout of an iovec, and sendmsg doesn't write through it.
+    msg.msg_iov = data.as_ptr().cast::<libc::iovec>().cast_mut();
+    msg.msg_iovlen = data.len() as _;
+    if len > segment {
         msg.msg_control = cmsg.as_mut_ptr().cast();
         // SAFETY: CMSG_SPACE is a pure computation.
         msg.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<u16>() as u32) } as _;
@@ -233,7 +247,7 @@ pub fn send_segments(socket: &UdpSocket, data: &[u8], segment: usize, to: Socket
             ptr::write_unaligned(libc::CMSG_DATA(c).cast::<u16>(), segment as u16);
         }
     }
-    // SAFETY: msg points to the address, the iovec over `data` and the cmsg buffer, all alive
+    // SAFETY: msg points to the address, the iovecs in `data` and the cmsg buffer, all alive
     // for the call.
     if unsafe { libc::sendmsg(socket.as_raw_fd(), &msg, 0) } < 0 {
         return Err(io::Error::last_os_error());
