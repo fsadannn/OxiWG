@@ -5,6 +5,8 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-29
+
 ### Added
 
 - **Connects by itself when the network is back.** Connecting without a network (just after turning the
@@ -82,6 +84,7 @@ it from source; macOS is still being tested.
 - **Command line:** `oxiwg` does everything the window does.
 - **Windows setup program** that installs, updates and uninstalls OxiWG.
 
-[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.4...main
+[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.5...main
+[0.1.5]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.5
 [0.1.4]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.4
 [0.1.2]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.2
