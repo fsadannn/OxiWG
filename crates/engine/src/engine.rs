@@ -1,6 +1,7 @@
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
@@ -19,6 +20,15 @@ use crate::AllowedIps;
 /// Extra space WireGuard adds to each packet, and the minimum for a handshake.
 const OVERHEAD: usize = 32;
 const MIN_BUF: usize = 148;
+/// Least bytes in a batch worth waking the helpers for.
+#[cfg(feature = "parallel-crypto")]
+const MIN_PARALLEL: usize = 16 * 1024;
+/// Encrypted batches waiting to be sent.
+#[cfg(feature = "parallel-crypto")]
+const SEND_QUEUE: usize = 8;
+/// Most bytes padding adds to a packet.
+#[cfg(feature = "parallel-crypto")]
+const MAX_PADDING: usize = 15;
 /// boringtun's timers want a call every 250 ms while anything is going on (handshake
 /// retries, rekeys); an idle tunnel only has keepalives and session expiry, measured in
 /// seconds, so it ticks once a second.
@@ -284,6 +294,12 @@ impl Shared {
         }
     }
 
+    fn write(&self, packet: &[u8]) {
+        if let Err(e) = self.device.write_packet(packet) {
+            debug!(error = %e, "failed to write to the device");
+        }
+    }
+
     /// Finds the peer of an incoming datagram.
     fn peer_for(&self, packet: &Packet<'_>) -> Option<usize> {
         let idx = match packet {
@@ -301,6 +317,14 @@ impl Shared {
         let i = (idx >> 8) as usize;
         (i < self.peers.len()).then_some(i)
     }
+}
+
+#[cfg(target_os = "linux")]
+fn gso_unavailable(e: &std::io::Error) -> bool {
+    matches!(
+        e.raw_os_error(),
+        Some(libc::EIO | libc::EINVAL | libc::ENOPROTOOPT)
+    )
 }
 
 /// Most bytes in one UDP GSO send (the kernel's limit is a 64 KiB UDP datagram).
@@ -371,12 +395,7 @@ impl Outbox {
                             self.reset();
                             return;
                         }
-                        Err(e)
-                            if matches!(
-                                e.raw_os_error(),
-                                Some(libc::EIO | libc::EINVAL | libc::ENOPROTOOPT)
-                            ) =>
-                        {
+                        Err(e) if gso_unavailable(&e) => {
                             debug!(error = %e, "UDP GSO unavailable; sending datagrams one by one");
                             s.gso.store(false, Ordering::Relaxed);
                         }
@@ -402,7 +421,86 @@ impl Outbox {
 }
 
 /// Device → network: encrypts each packet for its peer.
+#[cfg(not(feature = "parallel-crypto"))]
 fn device_loop(s: &Shared) {
+    read_loop(s, |_, _| false);
+}
+
+/// Device → network. While there is a lot to send, batches are encrypted by the helpers and
+/// sent, in order, by a thread of their own; otherwise everything happens on this one.
+#[cfg(feature = "parallel-crypto")]
+fn device_loop(s: &Shared) {
+    use crate::parallel::{Crew, Load, Processed};
+
+    let mut crew = Crew::new("seal");
+    let mut load = Load::new(Instant::now());
+    let (to_sender, sealed) = sync_channel::<(usize, Receiver<Processed>)>(SEND_QUEUE);
+    let (recycle, recycled) = channel::<Processed>();
+    // Batches handed over and not yet sent.
+    let queued = AtomicUsize::new(0);
+    let queued = &queued;
+    thread::scope(|scope| {
+        let sender = thread::Builder::new()
+            .name("oxiwg-send".into())
+            .spawn_scoped(scope, move || {
+                for (i, result) in sealed {
+                    if let Ok(work) = result.recv() {
+                        send_sealed(s, i, &work);
+                        let _ = recycle.send(work);
+                    }
+                    queued.fetch_sub(1, Ordering::Release);
+                }
+            });
+        if let Err(e) = sender {
+            debug!(error = %e, "could not start the sender thread; encrypting on one thread");
+            return read_loop(s, |_, _| false);
+        }
+        read_loop(s, move |batch, spent| {
+            let busy = queued.load(Ordering::Acquire) > 0;
+            // Before the size check: every batch counts.
+            let loaded = load.parallel(Instant::now(), batch.bytes(), spent);
+            // While batches are on their way, small ones follow them rather than wait.
+            if !crew.is_useful() || !loaded || (!busy && batch.bytes() < MIN_PARALLEL) {
+                return wait_for(s, queued);
+            }
+            let Some(i) = one_peer(s, batch) else {
+                return wait_for(s, queued);
+            };
+            // No session yet (or any more): encapsulate queues the packets and starts a handshake.
+            let Some(session) = lock(&s.peers[i]).tunn.sending_session() else {
+                return wait_for(s, queued);
+            };
+            let mut work = recycled.try_recv().unwrap_or_default();
+            std::mem::swap(&mut work.input, batch);
+            let result = crew.submit(work, move |packet, out| {
+                let dst = out.packets.spare(packet.len() + OVERHEAD + MAX_PADDING);
+                // None only if the session ran out just now; the next batch won't get it.
+                if let Some(n) = session.seal(packet, dst).map(|d| d.len()) {
+                    out.packets.commit(n);
+                    out.bytes += packet.len();
+                    out.authentic += 1;
+                }
+            });
+            queued.fetch_add(1, Ordering::Release);
+            let _ = to_sender.send((i, result));
+            true
+        });
+    });
+}
+
+/// Waits until everything handed over is out, so what this thread does next can't overtake it.
+#[cfg(feature = "parallel-crypto")]
+fn wait_for(s: &Shared, queued: &AtomicUsize) -> bool {
+    while queued.load(Ordering::Acquire) > 0 && !s.stopped() {
+        thread::yield_now();
+    }
+    false
+}
+
+/// Reads batches from the device. `offload` takes a batch and returns `true`, or leaves it for
+/// this thread to encrypt and send; it also gets how long the last batch took on this thread.
+fn read_loop(s: &Shared, mut offload: impl FnMut(&mut PacketBatch, Duration) -> bool) {
+    let mut spent = Duration::ZERO;
     let mut batch = PacketBatch::default();
     let mut out = Outbox::new(s.buf_len);
     while !s.stopped() {
@@ -415,6 +513,10 @@ fn device_loop(s: &Shared) {
             continue;
         }
         s.touch();
+        if offload(&mut batch, std::mem::take(&mut spent)) {
+            continue;
+        }
+        let start = cfg!(feature = "parallel-crypto").then(Instant::now);
         for packet in batch.iter() {
             let Some(dst_ip) = Tunn::dst_address(packet) else {
                 continue;
@@ -436,11 +538,102 @@ fn device_loop(s: &Shared) {
             }
         }
         out.flush(s);
+        spent = start.map_or(Duration::ZERO, |t| t.elapsed());
     }
+}
+
+/// The peer of every packet in the batch; `None` if they are for different ones.
+#[cfg(feature = "parallel-crypto")]
+fn one_peer(s: &Shared, batch: &PacketBatch) -> Option<usize> {
+    let mut peers = batch
+        .iter()
+        .map(|p| Tunn::dst_address(p).and_then(|ip| s.allowed.lookup(ip)));
+    let first = peers.next()??;
+    peers.all(|p| p == Some(first)).then_some(first)
+}
+#[cfg(feature = "parallel-crypto")]
+fn send_sealed(s: &Shared, i: usize, work: &crate::parallel::Processed) {
+    if work.authentic == 0 {
+        return;
+    }
+    let endpoint = lock(&s.peers[i]).endpoint;
+    match endpoint {
+        Some(to) => send_run(s, work.packets.iter(), to),
+        None => trace!("peer has no known endpoint; packets dropped"),
+    }
+    lock(&s.peers[i]).tunn.note_sent(work.bytes);
+}
+
+/// Sends datagrams in order, runs of equal-sized ones with one UDP GSO call on Linux.
+#[cfg(feature = "parallel-crypto")]
+fn send_run<'a>(s: &Shared, datagrams: impl Iterator<Item = &'a [u8]>, to: SocketAddr) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut run: Vec<std::io::IoSlice<'_>> = Vec::with_capacity(crate::MAX_GSO_SEGMENTS);
+        let mut used = 0;
+        for d in datagrams {
+            let segment = run.first().map_or(d.len(), |f| f.len());
+            let ended = run.last().is_some_and(|l| l.len() < segment);
+            if ended
+                || d.len() > segment
+                || used + d.len() > GSO_MAX_BYTES
+                || run.len() == crate::MAX_GSO_SEGMENTS
+            {
+                flush_run(s, &run, to);
+                run.clear();
+                used = 0;
+            }
+            used += d.len();
+            run.push(std::io::IoSlice::new(d));
+        }
+        flush_run(s, &run, to);
+    }
+    #[cfg(not(target_os = "linux"))]
+    for d in datagrams {
+        s.send(d, Some(to));
+    }
+}
+
+#[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+fn flush_run(s: &Shared, run: &[std::io::IoSlice<'_>], to: SocketAddr) {
+    if run.len() > 1 && s.gso.load(Ordering::Relaxed) {
+        match crate::batch::send_pieces(&s.socket, run, run[0].len(), to) {
+            Ok(()) => return,
+            Err(e) if gso_unavailable(&e) => {
+                debug!(error = %e, "UDP GSO unavailable; sending datagrams one by one");
+                s.gso.store(false, Ordering::Relaxed);
+            }
+            Err(e) => {
+                debug!(%to, error = %e, "UDP send failed");
+                return;
+            }
+        }
+    }
+    for d in run {
+        s.send(d, Some(to));
+    }
+}
+
+/// What the device writer gets, in the order it was received.
+enum Incoming {
+    Decrypted(PacketBatch),
+    /// Being decrypted by a helper: data messages of one session, all from one address.
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    Decrypting {
+        result: Receiver<crate::parallel::Processed>,
+        peer: usize,
+        session: u32,
+        from: SocketAddr,
+    },
 }
 
 /// Decrypted batches waiting for the device writer; a small queue keeps latency low.
 const WRITE_QUEUE: usize = 4;
+/// Most packets per batch given to a helper. Helpers may finish out of order, and all that can be
+/// on its way at once (the queue, one being written and one waiting to get in) has to fit in
+/// boringtun's replay window of 1024 packets, or late ones would be refused.
+#[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+const MAX_OPEN_PACKETS: usize = 1024 / (WRITE_QUEUE + 2) * 3 / 4;
 /// Batches of up to this many packets are written on the receiving thread when the writer is
 /// idle (more measured slower for small packets on Linux).
 const INLINE_WRITE: usize = 1;
@@ -452,8 +645,10 @@ const INLINE_WRITE: usize = 1;
 /// decrypts the next batch while the writer delivers the previous one. One FIFO queue
 /// between them keeps packets in order.
 fn network_loop(s: &Shared) {
-    let (to_writer, batches) = std::sync::mpsc::sync_channel::<PacketBatch>(WRITE_QUEUE);
-    let (recycle, recycled) = std::sync::mpsc::channel::<PacketBatch>();
+    let (to_writer, incoming) = sync_channel::<Incoming>(WRITE_QUEUE);
+    let (recycle, recycled) = channel::<PacketBatch>();
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    let (reuse, reusable) = channel();
     // Batches handed over and not yet written.
     let queued = AtomicUsize::new(0);
     let queued = &queued;
@@ -461,13 +656,27 @@ fn network_loop(s: &Shared) {
         let writer = thread::Builder::new()
             .name("oxiwg-write".into())
             .spawn_scoped(scope, move || {
-                for batch in batches {
-                    for packet in batch.iter() {
-                        if let Err(e) = s.device.write_packet(packet) {
-                            debug!(error = %e, "failed to write to the device");
+                for batch in incoming {
+                    match batch {
+                        Incoming::Decrypted(batch) => {
+                            for packet in batch.iter() {
+                                s.write(packet);
+                            }
+                            let _ = recycle.send(batch);
+                        }
+                        #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+                        Incoming::Decrypting {
+                            result,
+                            peer,
+                            session,
+                            from,
+                        } => {
+                            if let Ok(work) = result.recv() {
+                                write_opened(s, peer, session, from, &work);
+                                let _ = reuse.send(work);
+                            }
                         }
                     }
-                    let _ = recycle.send(batch);
                     queued.fetch_sub(1, Ordering::Release);
                 }
             });
@@ -476,37 +685,174 @@ fn network_loop(s: &Shared) {
             s.stop.store(true, Ordering::Relaxed);
             return;
         }
-        let mut out = PacketBatch::default();
-        let mut hand_over = move |out: &mut PacketBatch| {
-            if out.is_empty() {
-                return;
-            }
-            // A small batch while the writer is idle is written right here: waking another
-            // thread costs more than the write (several times more on Windows, where a
-            // receive returns one datagram). Only when the queue is empty, so order holds.
-            if out.len() <= INLINE_WRITE && queued.load(Ordering::Acquire) == 0 {
-                for packet in out.iter() {
-                    if let Err(e) = s.device.write_packet(packet) {
-                        debug!(error = %e, "failed to write to the device");
-                    }
-                }
-                out.clear();
-                return;
-            }
-            queued.fetch_add(1, Ordering::Release);
-            let next = recycled.try_recv().unwrap_or_default();
-            let full = std::mem::replace(out, next);
-            let _ = to_writer.send(full);
-            out.clear();
-        };
-        receive_loop(s, &mut out, &mut hand_over);
-        // Dropping the queue's sender (inside hand_over) ends the writer once it has drained
-        // the queue; the scope then waits for it.
-        drop(hand_over);
+        // Dropping it, with the queue's sender, ends the writer once it has drained the queue;
+        // the scope then waits for it.
+        receive_loop(
+            s,
+            Writer {
+                s,
+                queue: to_writer,
+                queued,
+                recycled,
+                #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+                crew: crate::parallel::Crew::new("open"),
+                #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+                reusable,
+                #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+                load: crate::parallel::Load::new(Instant::now()),
+                #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+                spent: Duration::ZERO,
+            },
+        );
     });
 }
 
-fn receive_loop(s: &Shared, out: &mut PacketBatch, hand_over: &mut impl FnMut(&mut PacketBatch)) {
+/// The receiving thread's side of the queue to the device writer.
+struct Writer<'a> {
+    s: &'a Shared,
+    queue: SyncSender<Incoming>,
+    queued: &'a AtomicUsize,
+    recycled: Receiver<PacketBatch>,
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    crew: crate::parallel::Crew,
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    reusable: Receiver<crate::parallel::Processed>,
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    load: crate::parallel::Load,
+    /// How long the last batch took to decrypt on this thread.
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    spent: Duration,
+}
+
+impl Writer<'_> {
+    fn push(&self, batch: Incoming) {
+        self.queued.fetch_add(1, Ordering::Release);
+        let _ = self.queue.send(batch);
+    }
+
+    /// Delivers the decrypted packets in `out`, leaving it empty.
+    fn hand_over(&self, out: &mut PacketBatch) {
+        if out.is_empty() {
+            return;
+        }
+        // A small batch while the writer is idle is written right here: waking another
+        // thread costs more than the write (several times more on Windows, where a
+        // receive returns one datagram). Only when the queue is empty, so order holds.
+        if out.len() <= INLINE_WRITE && self.queued.load(Ordering::Acquire) == 0 {
+            for packet in out.iter() {
+                self.s.write(packet);
+            }
+            out.clear();
+            return;
+        }
+        let next = self.recycled.try_recv().unwrap_or_default();
+        self.push(Incoming::Decrypted(std::mem::replace(out, next)));
+        out.clear();
+    }
+
+    /// Hands what was received together to the helpers, if it is a lot and all of it is data
+    /// of one session from one address. Returns `false`, with nothing done, otherwise.
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    fn decrypt_in_parallel(&mut self, received: &crate::batch::RecvBatch) -> bool {
+        let bytes = received.bytes();
+        let spent = std::mem::take(&mut self.spent);
+        let loaded = self.load.parallel(Instant::now(), bytes, spent);
+        if !loaded || !self.crew.is_useful() || bytes < MIN_PARALLEL {
+            return false;
+        }
+        let mut origin = None;
+        let mut same = true;
+        received.for_each(|d, from| {
+            // Message type (with its reserved zeros) and receiver index.
+            let key = d.first_chunk::<8>().map(|h| (*h, from));
+            same = same && key.is_some() && *origin.get_or_insert(key) == key;
+        });
+        let Some(Some((header, from))) = origin else {
+            return false;
+        };
+        if !same || header[..4] != [MSG_DATA, 0, 0, 0] {
+            return false;
+        }
+        let index = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        let i = (index >> 8) as usize;
+        let Some(peer) = self.s.peers.get(i) else {
+            return false;
+        };
+        if lock(peer).tunn.receiving_session(index).is_none() {
+            return false;
+        }
+        self.s.touch();
+        let mut work: crate::parallel::Processed = self.reusable.try_recv().unwrap_or_default();
+        work.input.clear();
+        received.for_each(|d, _| {
+            work.input.push(d);
+            if work.input.len() == MAX_OPEN_PACKETS {
+                let next = self.reusable.try_recv().unwrap_or_default();
+                self.submit(std::mem::replace(&mut work, next), i, index, from);
+                work.input.clear();
+            }
+        });
+        if !work.input.is_empty() {
+            self.submit(work, i, index, from);
+        }
+        true
+    }
+
+    #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+    fn submit(&mut self, work: crate::parallel::Processed, peer: usize, index: u32, from: SocketAddr) {
+        // Gone only if a handshake replaced it just now: those packets are lost, as they would
+        // be a moment later.
+        let Some(session) = lock(&self.s.peers[peer]).tunn.receiving_session(index) else {
+            return;
+        };
+        let result = self.crew.submit(work, move |datagram, out| {
+            let Ok(Packet::PacketData(data)) = Tunn::parse_incoming_packet(datagram) else {
+                return;
+            };
+            let (n, src): (usize, Option<IpAddr>) =
+                match session.open(data, out.packets.spare(datagram.len())) {
+                    TunnResult::WriteToTunnelV4(p, src) => (p.len(), Some(src.into())),
+                    TunnResult::WriteToTunnelV6(p, src) => (p.len(), Some(src.into())),
+                    TunnResult::Done => (0, None), // keepalive
+                    TunnResult::Err(e) => return debug!(?e, "datagram rejected"),
+                    TunnResult::WriteToNetwork(_) => return,
+                };
+            out.packets.commit(n);
+            out.sources.extend(src);
+            out.bytes += n;
+            out.authentic += 1;
+        });
+        self.push(Incoming::Decrypting {
+            result,
+            peer,
+            session: index,
+            from,
+        });
+    }
+}
+
+/// Delivers what a helper decrypted and tells the peer about it.
+#[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
+fn write_opened(s: &Shared, i: usize, session: u32, from: SocketAddr, work: &crate::parallel::Processed) {
+    if work.authentic > 0 {
+        let mut peer = lock(&s.peers[i]);
+        peer.tunn.note_received(session, work.bytes);
+        if peer.endpoint != Some(from) {
+            debug!(%from, "peer endpoint changed");
+            peer.endpoint = Some(from);
+        }
+    }
+    for (packet, src) in work.packets.iter().zip(&work.sources) {
+        if s.allowed.allows(i, *src) {
+            s.write(packet);
+        } else {
+            debug!(%src, "source outside the peer's AllowedIPs; dropped");
+        }
+    }
+}
+
+fn receive_loop(s: &Shared, #[allow(unused_mut)] mut writer: Writer<'_>) {
+    let mut out = PacketBatch::default();
     let mut dst = vec![0u8; 65536];
     #[cfg(target_os = "linux")]
     {
@@ -517,8 +863,18 @@ fn receive_loop(s: &Shared, out: &mut PacketBatch, hand_over: &mut impl FnMut(&m
         while !s.stopped() {
             match batch.recv(&s.socket) {
                 Ok(_) => {
-                    batch.for_each(|datagram, from| handle_datagram(s, datagram, from, &mut dst, out));
-                    hand_over(out);
+                    #[cfg(feature = "parallel-crypto")]
+                    if writer.decrypt_in_parallel(&batch) {
+                        continue;
+                    }
+                    #[cfg(feature = "parallel-crypto")]
+                    let start = Instant::now();
+                    batch.for_each(|datagram, from| handle_datagram(s, datagram, from, &mut dst, &mut out));
+                    #[cfg(feature = "parallel-crypto")]
+                    {
+                        writer.spent = start.elapsed();
+                    }
+                    writer.hand_over(&mut out);
                 }
                 Err(e) if is_transient(&e) => continue,
                 Err(e) => {
@@ -534,8 +890,8 @@ fn receive_loop(s: &Shared, out: &mut PacketBatch, hand_over: &mut impl FnMut(&m
         while !s.stopped() {
             match s.socket.recv_from(&mut src) {
                 Ok((n, from)) => {
-                    handle_datagram(s, &src[..n], from, &mut dst, out);
-                    hand_over(out);
+                    handle_datagram(s, &src[..n], from, &mut dst, &mut out);
+                    writer.hand_over(&mut out);
                 }
                 Err(e) if is_transient(&e) => continue,
                 Err(e) => {

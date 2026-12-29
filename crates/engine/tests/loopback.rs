@@ -281,3 +281,98 @@ fn data_is_padded_within_the_mtu() {
     stop.store(true, Ordering::Relaxed);
     relay_thread.join().unwrap();
 }
+
+/// Enough traffic to load the engine, in bursts of many packets and some small ones: everything
+/// arrives once and in order, both with one thread and with the `parallel-crypto` helpers.
+#[test]
+fn heavy_traffic_stays_in_order() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use oxiwg_platform::PacketBatch;
+
+    const PACKETS: u32 = 60_000;
+    const WINDOW: u32 = 600;
+
+    struct Bursts {
+        next: AtomicU32,
+        received: Arc<AtomicU32>,
+    }
+    impl Device for Bursts {
+        fn read_packet(&self, _: &mut [u8]) -> Result<usize> {
+            unreachable!("the engine reads batches")
+        }
+        fn read_packets(&self, batch: &mut PacketBatch) -> Result<()> {
+            batch.clear();
+            let next = self.next.load(Ordering::Relaxed);
+            // Now and then a small batch, which may take a different path.
+            let burst = if next % 11 == 0 { 2 } else { 45 }.min(PACKETS - next);
+            if burst == 0 || next + burst > self.received.load(Ordering::Relaxed) + WINDOW {
+                std::thread::sleep(Duration::from_micros(20));
+                return Ok(());
+            }
+            for n in next..next + burst {
+                let mut payload = [0u8; 1400];
+                payload[..4].copy_from_slice(&n.to_be_bytes());
+                batch.push(&ipv4(
+                    Ipv4Addr::new(10, 0, 0, 2),
+                    Ipv4Addr::new(10, 0, 0, 1),
+                    &payload,
+                ));
+            }
+            self.next.store(next + burst, Ordering::Relaxed);
+            Ok(())
+        }
+        fn write_packet(&self, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn mtu(&self) -> u16 {
+            1420
+        }
+    }
+
+    let (a_priv, a_pub) = keypair(8);
+    let (b_priv, b_pub) = keypair(9);
+    let b_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {b_priv}\n[Peer]\nPublicKey = {a_pub}\nAllowedIPs = 10.0.0.2/32\n"
+    )
+    .parse()
+    .unwrap();
+    let (b_dev, _b_inject, b_written) = mem_device();
+    let b = UserspaceEngine::start(&b_conf, b_dev, local()).unwrap();
+    let port = b.local_addr().unwrap().port();
+    let a_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {a_priv}\n[Peer]\nPublicKey = {b_pub}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:{port}\n"
+    )
+    .parse()
+    .unwrap();
+    let received = Arc::new(AtomicU32::new(0));
+    let a_dev = Bursts {
+        next: AtomicU32::new(0),
+        received: received.clone(),
+    };
+    let a = UserspaceEngine::start(&a_conf, Arc::new(a_dev), local()).unwrap();
+
+    // boringtun queues a limited number of packets until the handshake is done, so the first
+    // ones may be missing; from there on there must be no gap.
+    let mut last: Option<u32> = None;
+    while last != Some(PACKETS - 1) {
+        let p = b_written
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_else(|_| panic!("nothing after packet {last:?}"));
+        assert_eq!(p.len(), 1420);
+        let n = u32::from_be_bytes(p[20..24].try_into().unwrap());
+        match last {
+            Some(l) if l >= WINDOW => assert_eq!(n, l + 1),
+            Some(l) => assert!(n > l, "{n} after {l}"),
+            None => {}
+        }
+        last = Some(n);
+        received.store(n + 1, Ordering::Relaxed);
+    }
+    assert!(b_written.try_recv().is_err(), "something arrived twice");
+
+    let start = std::time::Instant::now();
+    a.stop();
+    b.stop();
+    assert!(start.elapsed() < Duration::from_secs(5));
+}

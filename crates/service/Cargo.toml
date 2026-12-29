@@ -15,6 +15,12 @@ path = "src/main.rs"
 [features]
 # Local usage log, verbose mode and zip export (`cargo xtask dist-log`). Off by default.
 usage-log = ["oxiwg-reports/usage-log", "oxiwg-daemon/usage-log", "oxiwg-ipc/usage-log"]
+# Encrypt big batches of packets on several threads (Userspace and TAP engines). Off by default.
+parallel-crypto = [
+    "oxiwg-platform-linux/parallel-crypto",
+    "oxiwg-platform-mac/parallel-crypto",
+    "oxiwg-platform-win/parallel-crypto",
+]
 
 [dependencies]
 oxiwg-config.workspace = true

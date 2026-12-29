@@ -9,6 +9,10 @@ repository.workspace = true
 publish.workspace = true
 build = "build.rs"
 
+[features]
+# Encrypt big batches of packets on several threads (Userspace and TAP engines). Off by default.
+parallel-crypto = ["oxiwg-engine/parallel-crypto"]
+
 [dependencies]
 oxiwg-platform.workspace = true
 

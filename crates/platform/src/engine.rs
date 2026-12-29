@@ -191,6 +191,11 @@ impl PacketBatch {
         self.ends.is_empty()
     }
 
+    /// Total length of the packets.
+    pub fn bytes(&self) -> usize {
+        self.used
+    }
+
     /// Room for writing a packet of up to `len` bytes in place; keep it with [`commit`](Self::commit).
     pub fn spare(&mut self, len: usize) -> &mut [u8] {
         if self.data.len() < self.used + len {

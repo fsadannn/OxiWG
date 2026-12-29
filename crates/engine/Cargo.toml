@@ -8,6 +8,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# Encrypt and decrypt big batches of packets on several threads. Off by default.
+parallel-crypto = []
+
 [dependencies]
 oxiwg-config.workspace = true
 oxiwg-platform.workspace = true
