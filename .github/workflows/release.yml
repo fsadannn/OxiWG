@@ -3,6 +3,8 @@
 # Locally, `cargo xtask dist` builds the same folder for your machine (xtask/src/main.rs).
 # Tick "usage_log" for the usage-log build (`cargo xtask dist-log`): local usage log, verbose
 # mode and zip export; its archive ends in -usagelog.
+# "server" builds oxiwg-server, the command for WireGuard servers, for x64 and arm64 Linux
+# (`cargo xtask dist-server`); "all" includes it.
 # Each platform's archive shows up under the run's "Artifacts"; Windows also gets its setup
 # program (oxiwg-<version>-windows-x64-setup.exe, NSIS, preinstalled on the windows-2022 runner). With
 # "release_tag" set (e.g. v0.1.0), a DRAFT GitHub Release with that tag is also created with every
@@ -19,6 +21,7 @@ on:
         default: windows
         options:
           - windows
+          - server
           - all
       usage_log:
         description: "Usage-log build (local usage log, no telemetry)"
@@ -38,6 +41,7 @@ env:
 jobs:
   build:
     name: ${{ matrix.name }}
+    if: inputs.platforms != 'server'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -87,10 +91,38 @@ jobs:
           path: dist/${{ env.SETUP }}
           retention-days: 30
 
+  # Static programs (musl), so they run on any distribution.
+  server:
+    name: server-${{ matrix.arch }}
+    if: inputs.platforms != 'windows'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-about
+      - name: Build and package
+        run: cargo xtask dist-server --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.PKG }}
+          path: dist/${{ env.PKG }}
+          retention-days: 30
+
   # Only with a release_tag: zips each platform's folder and creates a draft release for review.
   release:
-    if: inputs.release_tag != ''
-    needs: build
+    # `!failure()`: one of the two jobs is skipped unless everything is built.
+    if: ${{ inputs.release_tag != '' && !failure() && !cancelled() }}
+    needs: [build, server]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -109,6 +141,10 @@ jobs:
             # A setup program's artifact holds only that .exe: attach it as it is.
             if [[ "$d" == *-setup.exe/ ]]; then
               mv "$d"*.exe ../assets/
+            # Servers have tar but often no unzip. Artifacts lose the executable bit.
+            elif [[ "$d" == oxiwg-server-* ]]; then
+              chmod +x "$d/oxiwg-server"
+              tar -czf "../assets/${d%/}.tar.gz" "${d%/}"
             else
               (cd "$d" && zip -qr "../../assets/${d%/}.zip" .)
             fi

@@ -263,6 +263,12 @@ oxiwg crashes             crash reports the service saved
 The service must be running: start the tray app, install the system service, or run
 `sudo oxiwg-service run` in another terminal.
 
+## Managing your own server
+
+If your WireGuard server is a Linux machine with `wg-quick`, `oxiwg-server` saves you from editing its
+`.conf` by hand: it adds, pauses, rotates and removes devices, shows a QR code for each new one and keeps
+backups. It is a separate program, used on the server over SSH. See the [server guide](docs/server.md).
+
 ## Usage-log build
 
 OxiWG has no telemetry. To still learn from real use, there is a separate build, the _usage-log build_

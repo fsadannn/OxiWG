@@ -5,6 +5,13 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **`oxiwg-server`, a command to manage your own WireGuard server.** Adds, removes, pauses and rotates
+  the devices of a Linux server that runs with `wg-quick`, with a QR code for each new device. It works
+  on the server's own `.conf`, applies changes without disconnecting the other devices, and keeps
+  backups. It is a separate download; see the [guide](docs/server.md).
+
 ## [0.1.5] - 2026-12-29
 
 ### Added

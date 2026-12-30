@@ -26,6 +26,15 @@ fn decode(s: &str) -> Result<[u8; 32], KeyError> {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Key(pub [u8; 32]);
 
+impl Key {
+    /// A new random preshared key, like `wg genpsk`.
+    pub fn generate_preshared() -> Result<Self, KeyError> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|_| KeyError::Random)?;
+        Ok(Self(bytes))
+    }
+}
+
 impl FromStr for Key {
     type Err = KeyError;
     fn from_str(s: &str) -> Result<Self, Self::Err> {

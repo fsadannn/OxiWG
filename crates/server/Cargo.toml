@@ -1,0 +1,23 @@
+[package]
+name = "oxiwg-server"
+description = "Manages the devices of a WireGuard server that runs with wg-quick"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oxiwg-config.workspace = true
+ipnet.workspace = true
+# File lock and file owner, without unsafe code here.
+rustix = { version = "1.1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true

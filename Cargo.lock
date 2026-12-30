@@ -3284,6 +3284,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxiwg-server"
+version = "0.1.5"
+dependencies = [
+ "ipnet",
+ "oxiwg-config",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "oxiwg-server-cli"
+version = "0.1.5"
+dependencies = [
+ "oxiwg-server",
+ "qrcodegen",
+ "rustix 1.1.6",
+]
+
+[[package]]
 name = "oxiwg-service"
 version = "0.1.5"
 dependencies = [
@@ -3561,6 +3584,12 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-error"

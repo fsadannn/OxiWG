@@ -1,0 +1,22 @@
+[package]
+name = "oxiwg-server-cli"
+description = "`oxiwg-server` command: add, remove, pause and rotate the devices of a wg-quick server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "oxiwg-server"
+path = "src/main.rs"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+oxiwg-server.workspace = true
+qrcodegen = "1.8"
+# Terminal width, to know if a QR code fits.
+rustix = { version = "1.1", features = ["termios"] }
+
+[lints]
+workspace = true
