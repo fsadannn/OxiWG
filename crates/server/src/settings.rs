@@ -32,6 +32,46 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Changes a setting from text, as people write it: `endpoint`, `dns`, `allowed-ips`, `mtu`
+    /// or `keepalive`.
+    pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
+        let value = value.trim();
+        match name {
+            "endpoint" => self.endpoint = Some(value.parse()?),
+            "dns" if value == "none" => self.dns.clear(),
+            "dns" => self.dns = list(name, value)?,
+            "allowed-ips" => {
+                self.allowed_ips = list(name, value)?;
+                if self.allowed_ips.is_empty() {
+                    return Err("allowed-ips needs at least one network".into());
+                }
+            }
+            "mtu" if value == "auto" => self.mtu = None,
+            "mtu" => {
+                let mtu = value.parse().ok().filter(|m| (576..=9000).contains(m));
+                self.mtu = Some(mtu.ok_or("mtu is a number from 576 to 9000, or auto")?);
+            }
+            "keepalive" if value == "off" => self.keepalive = 0,
+            "keepalive" => {
+                self.keepalive = value
+                    .parse()
+                    .map_err(|_| "keepalive is a number of seconds, or off")?;
+            }
+            _ => return Err(format!("there is no setting `{name}`")),
+        }
+        Ok(())
+    }
+}
+
+/// Values separated by commas.
+fn list<T: FromStr>(name: &str, value: &str) -> Result<Vec<T>, String> {
+    let items = value.split(',').map(str::trim).filter(|s| !s.is_empty());
+    items
+        .map(|s| s.parse().map_err(|_| format!("{name}: `{s}` is not valid")))
+        .collect()
+}
+
 /// A host name or IP, with a port only if it isn't the server's `ListenPort`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointHost {
@@ -81,6 +121,31 @@ impl fmt::Display for EndpointHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_settings_from_text() {
+        let mut s = Settings::default();
+        for (name, value) in [
+            ("dns", "10.8.0.1, 9.9.9.9"),
+            ("mtu", "1280"),
+            ("keepalive", "off"),
+        ] {
+            s.set(name, value).unwrap();
+        }
+        assert_eq!((s.dns.len(), s.mtu, s.keepalive), (2, Some(1280), 0));
+        s.set("dns", "none").unwrap();
+        s.set("mtu", "auto").unwrap();
+        assert_eq!((s.dns.len(), s.mtu), (0, None));
+        for (name, value) in [
+            ("mtu", "1"),
+            ("dns", "x"),
+            ("allowed-ips", ""),
+            ("keepalive", "-1"),
+            ("x", "1"),
+        ] {
+            assert!(s.set(name, value).is_err(), "{name} {value}");
+        }
+    }
 
     #[test]
     fn reads_endpoints() {

@@ -417,12 +417,10 @@ impl Admin {
             return Err(Error::refused("there is nothing to undo"));
         };
         if !force && store::digest(&before) != change.result {
-            return Err(Error::refused(format!(
-                "{} was edited after the last change (`{}`), and undoing would lose that edit too. \
-                 Use --force to do it anyway",
-                self.conf.display(),
-                change.action
-            )));
+            return Err(Error::EditedSince {
+                path: self.conf.clone(),
+                action: change.action,
+            });
         }
         let (old, new) = (Document::parse(&before)?, Document::parse(&previous)?);
         Ok(Plan {
