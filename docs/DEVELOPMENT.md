@@ -389,7 +389,8 @@ version in a comment next to it; update both together.
 
 The _Windows test_ workflow installs OxiWG on GitHub's Windows runners and uses it: engine changes
 over and over (every other round with traffic), the kill switch, the IPv6 block, the MTU, connecting
-with no network, the on-demand helper and uninstalling. It tests the branch it is started on, or a
+with no network, the on-demand helper, upgrading a published version that has tunnels saved (**from**,
+`v0.1.5` unless you change it) and uninstalling. It tests the branch it is started on, or a
 published release (**release**, e.g. `v0.1.5`), which is quicker because only the test server is built.
 The results are in the run's summary; the full list and OxiWG's logs are in its artifacts.
 

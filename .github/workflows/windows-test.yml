@@ -1,5 +1,6 @@
 # Installs OxiWG on a GitHub Windows runner, connects it to a test server on the same machine and
-# changes engines over and over; on other runners, the kill switch, the IPv6 block, the MTU and no network.
+# changes engines over and over; on other runners, the kill switch, the IPv6 block, the MTU, no network
+# and upgrading an older version with tunnels saved.
 # Manual only: Actions tab → "Windows test" → Run workflow (on whichever branch you want).
 # The results are in the run's summary; OxiWG's logs are in its Artifacts. See
 # docs/DEVELOPMENT.md for what a runner can't tell.
@@ -12,6 +13,10 @@ on:
         description: "Published release to test, e.g. v0.1.5 (empty: build this branch)"
         type: string
         default: ""
+      from:
+        description: "Published release to upgrade from"
+        type: string
+        default: v0.1.5
       rounds:
         description: "Rounds of engine changes (6 changes each)"
         type: number
@@ -44,6 +49,8 @@ jobs:
             only: Kill switch,IPv6 outside the tunnel,MTU,No network
           - part: on-demand
             only: On demand
+          - part: upgrade
+            only: Upgrade
     env:
       RELEASE: ${{ inputs.release }}
     steps:
@@ -68,6 +75,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download $env:RELEASE --pattern '*-setup.exe' --dir dist
+      - name: Download the version to upgrade from
+        if: matrix.part == 'upgrade'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.from }}
+        run: gh release download $env:FROM --pattern '*-setup.exe' --dir from
       - name: Test
         env:
           ROUNDS: ${{ inputs.rounds }}
@@ -76,7 +89,9 @@ jobs:
         run: |
           $setup = @(Get-ChildItem dist -Filter '*-setup.exe')
           if ($setup.Count -ne 1) { throw "expected one setup program, found $($setup.Count)" }
-          ./tests/windows/e2e.ps1 -Setup $setup[0].FullName -Out results `
+          $from = @(Get-ChildItem from -Filter '*-setup.exe' -ErrorAction SilentlyContinue)
+          $upgrade = if ($from) { @{ From = $from[0].FullName } } else { @{} }
+          ./tests/windows/e2e.ps1 @upgrade -Setup $setup[0].FullName -Out results `
             -Server target/release/examples/test_server.exe -Flood target/release/examples/udp_flood.exe `
             -Rounds $env:ROUNDS -Hold $env:HOLD -Only ($env:ONLY -split ',')
       - name: Summary

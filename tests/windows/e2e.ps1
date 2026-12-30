@@ -15,6 +15,10 @@ number of failed checks (at most 100).
 .PARAMETER Setup
 OxiWG's setup program.
 
+.PARAMETER From
+Setup program of an older version. With it, the older one is installed first and only the Upgrade
+section makes sense: it installs OxiWG over it, with tunnels saved.
+
 .PARAMETER Server
 test_server.exe (crates/engine/examples/test_server.rs).
 
@@ -33,6 +37,7 @@ Run only these sections, by name (besides installing, reading the logs and unins
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Setup,
+    [string] $From,
     [Parameter(Mandatory)] [string] $Server,
     [Parameter(Mandatory)] [string] $Flood,
     [Parameter(Mandatory)] [string] $Out,
@@ -281,6 +286,60 @@ function Check-Full([string] $engine) {
     }
 }
 
+function Check-Access {
+    Check 'only SYSTEM and administrators may open the tunnel files' {
+        $allowed = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4' # SYSTEM, administrators, the owner
+        foreach ($f in Get-ChildItem (Join-Path $data 'tunnels') -Filter '*.conf.dpapi') {
+            $acl = Get-Acl $f.FullName
+            $sid = [System.Security.Principal.SecurityIdentifier]
+            $others = @($acl.GetAccessRules($true, $true, $sid).IdentityReference.Value | Where-Object { $_ -notin $allowed })
+            $owner = $acl.GetOwner($sid).Value
+            if ($others -or $owner -notin 'S-1-5-18', 'S-1-5-32-544') { return "$($f.Name): owner $owner, also $($others -join ', ')" }
+        }
+        $true
+    }
+}
+
+function Start-Helper {
+    Start-Process $service @('run', '--helper') -WindowStyle Hidden
+    Check 'the helper answers' { $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' }) }
+}
+
+# Moves between the installed service and the helper, as Settings does.
+function Use-Helper {
+    $r = Run $service @('uninstall') 60
+    if ($r.Code -ne 0) { throw "the service could not be removed: $($r.Text)" }
+    Start-Helper
+}
+
+function Use-Service {
+    [void] (Run $service @('stop') 60)
+    $r = Run $service @('install') 60
+    if ($r.Code -ne 0) { throw "the service could not be installed: $($r.Text)" }
+    Check 'the service answers' { $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' }) }
+}
+
+# A saved tunnel can be opened, and works.
+function Check-Tunnel([string] $name, [string] $when) {
+    Check "$when`: '$name' connects and carries traffic" {
+        $r = Run $cli @('connect', $name) 60
+        if ($r.Code -ne 0) { return "$($r.Text)" }
+        $ms = Wait-For 20 { Ping $inside }
+        [void] (Oxi @('disconnect'))
+        if ($null -ne $ms) { $true } else { 'no traffic after 20 s' }
+    }
+}
+
+function Tunnel-Hash([string] $name) { (Get-FileHash (Join-Path $data "tunnels\$name.conf.dpapi")).Hash }
+
+# Runs the new setup program over the installed version.
+function Upgrade {
+    $old = (Get-FileHash $service).Hash
+    $r = Run $Setup @('/S') 180
+    Check 'the setup program ends well' { if ($r.Code -eq 0) { $true } else { "exit code $($r.Code)" } }
+    Check 'the programs were replaced' { (Get-FileHash $service).Hash -ne $old }
+}
+
 function Write-Results {
     $failed = @($results | Where-Object { -not $_.Ok })
     $md = [System.Collections.Generic.List[string]]::new()
@@ -322,7 +381,7 @@ Say "network: $($physical.InterfaceAlias) via $($physical.NextHop), MTU $($link.
 
 try {
     Part 'Install' {
-        $r = Run $Setup @('/S', '/SERVICE') 180
+        $r = Run $(if ($From) { $From } else { $Setup }) @('/S', '/SERVICE') 180
         Check 'the setup program ends well' { if ($r.Code -eq 0) { $true } else { "exit code $($r.Code)" } }
         $script:version = (Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OxiWG').DisplayVersion
         Check 'the service answers' { $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' }) }
@@ -481,8 +540,7 @@ try {
         $r = Run $service @('uninstall') 60
         Check 'the service is removed with a tunnel up' { if ($r.Code -eq 0 -and -not (Get-Service OxiWG -ErrorAction SilentlyContinue)) { $true } else { "exit code $($r.Code) $($r.Text)" } }
         Check-Direct 'after that'
-        Start-Process $service @('run', '--helper') -WindowStyle Hidden
-        Check 'the helper answers' { $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' }) }
+        Start-Helper
         Check 'the history says the service stopped' {
             if ((Oxi @('history')).Text -match '(?m)\sfull\s.*ServiceStopped') { $true } else { ((Oxi @('history')).Text -split "`n")[0] }
         }
@@ -490,17 +548,7 @@ try {
         $r = Run $cli @('connect', 'full')
         Check 'a tunnel saved by the service opens in the helper' { if ($r.Code -eq 0) { $true } else { $r.Text } }
         [void] (Oxi @('import', (Join-Path $Out 'full.conf'), 'helper'))
-        Check 'only SYSTEM and administrators may open the tunnel files' {
-            $allowed = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4' # SYSTEM, administrators, the owner
-            foreach ($f in Get-ChildItem (Join-Path $data 'tunnels') -Filter '*.conf.dpapi') {
-                $acl = Get-Acl $f.FullName
-                $sid = [System.Security.Principal.SecurityIdentifier]
-                $others = @($acl.GetAccessRules($true, $true, $sid).IdentityReference.Value | Where-Object { $_ -notin $allowed })
-                $owner = $acl.GetOwner($sid).Value
-                if ($others -or $owner -notin 'S-1-5-18', 'S-1-5-32-544') { return "$($f.Name): owner $owner, also $($others -join ', ')" }
-            }
-            $true
-        }
+        Check-Access
         # Versions up to 0.1.5 can't open it: the rest is tried with one the helper saved.
         if ($r.Code -ne 0) { [void] (Oxi @('import', (Join-Path $Out 'full.conf'), 'full')) }
         [void] (Oxi @('connect', 'full'))
@@ -515,6 +563,62 @@ try {
         $r = Run $cli @('connect', 'helper')
         Check 'a tunnel saved by the helper opens in the service' { if ($r.Code -eq 0) { $true } else { $r.Text } }
         [void] (Oxi @('disconnect'))
+    }
+
+    Part 'Upgrade' {
+        if (-not $From) { throw 'it needs -From' }
+        $conf = Join-Path $Out 'full.conf'
+
+        # With the service installed and a tunnel up. "full" was saved by the service.
+        Use-Helper
+        [void] (Oxi @('import', $conf, 'helper'))
+        Use-Service
+        [void] (Oxi @('set', 'full', '--engine', 'Userspace'))
+        [void] (Oxi @('connect', 'full'))
+        $before = Tunnel-Hash 'helper'
+        Upgrade
+        Check 'the service is kept and answers' { (Get-Service OxiWG).Status -eq 'Running' -and $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' }) }
+        [void] (Oxi @('disconnect'))
+        Check-Direct 'after upgrading with a tunnel up'
+        Check-Tunnel 'full' 'service, upgraded'
+        Check 'the settings of the tunnel are kept' {
+            [void] (Oxi @('connect', 'full'))
+            $status = (Oxi @('status')).Text
+            [void] (Oxi @('disconnect'))
+            if ($status -match 'engine Userspace') { $true } else { $status }
+        }
+        Check 'the one the old helper saved says what to do, and its file is left alone' {
+            $r = Run $cli @('connect', 'helper') 60
+            if ($r.Code -eq 0) { 'it opened' }
+            elseif ($r.Text -notmatch 'switch back') { $r.Text }
+            else { (Tunnel-Hash 'helper') -eq $before }
+        }
+        Use-Helper
+        foreach ($t in 'full', 'helper') { Check-Tunnel $t 'then in the helper' }
+        Use-Service
+        foreach ($t in 'full', 'helper') { Check-Tunnel $t 'back in the service' }
+        Check-Access
+
+        # Again from the old version, now without the service. A silent uninstall keeps the tunnels.
+        [void] (Run (Join-Path $app 'uninstall.exe') @('/S'))
+        if ($null -eq (Wait-For 60 { -not (Test-Path $app) })) { throw 'OxiWG was not uninstalled' }
+        Remove-Item -Recurse -Force (Join-Path $data 'tunnels')
+        $r = Run $From @('/S', '/SERVICE') 180
+        if ($r.Code -ne 0 -or $null -eq (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' })) { throw 'the old version was not installed again' }
+        [void] (Oxi @('import', $conf, 'full'))
+        Use-Helper
+        [void] (Oxi @('import', $conf, 'helper'))
+        [void] (Oxi @('connect', 'helper'))
+        Upgrade
+        Check 'the helper was stopped and no service was added' { -not (Get-Process oxiwg-service -ErrorAction SilentlyContinue) -and -not (Get-Service OxiWG -ErrorAction SilentlyContinue) }
+        Check-Direct 'after upgrading with the helper'
+        Start-Helper
+        Check-Tunnel 'helper' 'helper, upgraded'
+        Use-Service
+        foreach ($t in 'full', 'helper') { Check-Tunnel $t 'then in the service' }
+        Use-Helper
+        foreach ($t in 'full', 'helper') { Check-Tunnel $t 'back in the helper' }
+        Check-Access
     }
 
     Part 'Logs' {
