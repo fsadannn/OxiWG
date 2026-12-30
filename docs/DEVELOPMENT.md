@@ -426,8 +426,31 @@ version in a comment next to it; update both together.
 | CI                            | [ci.yml](../.github/workflows/ci.yml)           | fmt, clippy and tests on Windows, macOS and Linux                                                                                                                                                                                                                                                         |
 | Release build                 | [release.yml](../.github/workflows/release.yml) | `cargo xtask dist` (or `dist-log` with **usage_log** ticked) for Windows (default) or all platforms, plus the Windows setup program (`--installer`); the packages are run artifacts for 30 days. With **release_tag** (`v` + the `Cargo.toml` version, e.g. `v0.1.0`) it also creates a _draft_ GitHub Release with one zip per platform and the setup program; review it and publish it from the Releases page |
 | Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 and arm64 Linux; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
+| Windows test                  | [windows-test.yml](../.github/workflows/windows-test.yml) | Installs OxiWG on Windows runners and tries it for real: see [below](#windows-test) |
 | Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
 | Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |
+
+### Windows test
+
+The _Windows test_ workflow installs OxiWG on GitHub's Windows runners and uses it: engine changes
+over and over (every other round with traffic), the kill switch, the IPv6 block, the MTU, connecting
+with no network, the on-demand helper and uninstalling. It tests the branch it is started on, or a
+published release (**release**, e.g. `v0.1.5`), which is quicker because only the test server is built.
+The results are in the run's summary; the full list and OxiWG's logs are in its artifacts.
+
+[tests/windows/e2e.ps1](../tests/windows/e2e.ps1) does the work. The other end is
+[test_server](../crates/engine/examples/test_server.rs), on the same runner at 127.0.0.2: it answers
+pings, UDP and DNS from memory, so traffic crosses the tunnel without a second machine. The script
+changes network settings and uninstalls OxiWG at the end: run it only on a throwaway machine.
+
+What a runner can't tell, and still needs [a real computer](windows-testing.md):
+
+- Wi-Fi, sleep, network changes, restarts, and sessions that last hours.
+- The window, the tray and the administrator prompt.
+- Other VPN clients and third-party firewalls.
+- The kill switch's exception for the server's address (the test server is on loopback, which is
+  always let through), and a server or path with a smaller MTU than the adapter's.
+- Windows 10 and 11: runners have Windows Server.
 
 ## Dependencies and licenses
 

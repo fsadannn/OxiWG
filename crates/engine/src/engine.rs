@@ -40,9 +40,9 @@ const IDLE_AFTER: Duration = Duration::from_secs(3);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
 /// Handshakes per second before asking for cookies (boringtun's limit).
 const HANDSHAKE_RATE_LIMIT: u64 = 100;
-/// WireGuard message types (first byte).
-const MSG_COOKIE_REPLY: u8 = 3;
+/// First byte of a WireGuard data message.
 const MSG_DATA: u8 = 4;
+const COOKIE_REPLY_LEN: usize = 64;
 
 #[derive(Debug, Clone, Default)]
 pub struct EngineOptions {
@@ -63,6 +63,8 @@ struct Shared {
     allowed: AllowedIps,
     private: StaticSecret,
     public: PublicKey,
+    /// Shared by all the peers; checks handshake messages before anything else looks at them.
+    limiter: Arc<RateLimiter>,
     buf_len: usize,
     stop: AtomicBool,
     /// When the engine started; `last_activity` counts milliseconds from it.
@@ -161,6 +163,7 @@ impl UserspaceEngine {
             allowed,
             private,
             public,
+            limiter,
             buf_len,
             stop: AtomicBool::new(false),
             epoch: Instant::now(),
@@ -915,23 +918,35 @@ fn handle_datagram(s: &Shared, datagram: &[u8], from: SocketAddr, dst: &mut [u8]
     if datagram.is_empty() {
         return; // our own wake-up (or an empty datagram)
     }
+    // Before `peer_for`, which costs a Diffie-Hellman for a handshake initiation: anyone could
+    // keep the CPU busy with garbage.
+    let mut cookie = [0u8; COOKIE_REPLY_LEN];
+    let packet = match s.limiter.verify_packet(Some(from.ip()), datagram, &mut cookie) {
+        Ok(packet) => packet,
+        Err(TunnResult::WriteToNetwork(cookie)) => {
+            trace!(%from, "too many handshakes; asking for a cookie");
+            return s.send(cookie, Some(from));
+        }
+        Err(e) => return trace!(?e, %from, "datagram rejected"),
+    };
     s.touch();
-    let Some(i) = Tunn::parse_incoming_packet(datagram)
-        .ok()
-        .and_then(|p| s.peer_for(&p))
-    else {
+    let Some(i) = s.peer_for(&packet) else {
         trace!(%from, "datagram from unknown peer");
         return;
     };
     let mut peer = lock(&s.peers[i]);
-    let mut input: &[u8] = datagram;
     // Whether the datagram proved to come from the peer (it decrypted, or was a valid
     // handshake message); only then may it move the peer's endpoint.
     let mut authentic = false;
     let is_data = datagram.first() == Some(&MSG_DATA);
+    let mut packet = Some(packet);
     loop {
-        let first = !input.is_empty();
-        match peer.tunn.decapsulate(Some(from.ip()), input, dst) {
+        let first = packet.is_some();
+        let result = match packet.take() {
+            Some(packet) => peer.tunn.handle_verified_packet(packet, dst),
+            None => peer.tunn.decapsulate(None, &[], dst), // the queue of pending packets
+        };
+        match result {
             TunnResult::Done => {
                 // For a data message, Done is a keepalive that decrypted.
                 authentic |= first && is_data;
@@ -943,11 +958,9 @@ fn handle_datagram(s: &Shared, datagram: &[u8], from: SocketAddr, dst: &mut [u8]
                 break;
             }
             TunnResult::WriteToNetwork(out) => {
-                // A handshake answer is only produced for an authentic message; a cookie
-                // reply (the rate limiter under load) is sent before any check.
-                authentic |= first && out.first() != Some(&MSG_COOKIE_REPLY);
+                // Only an authentic message gets an answer.
+                authentic |= first;
                 s.send(out, Some(from));
-                input = &[]; // drain the queue of pending packets
                 continue;
             }
             TunnResult::WriteToTunnelV4(pkt, src_ip) => {
