@@ -1,7 +1,7 @@
 # Builds oxiwg-server, the command for WireGuard servers, apart from the client.
 # Manual only: Actions tab → "Release server tool" → Run workflow.
 # Locally, `cargo xtask dist-server --target <triple>` builds the same folder.
-# The programs show up under the run's "Artifacts". With "draft_release" ticked, it also creates
+# The program shows up under the run's "Artifacts". With "draft_release" ticked, it also creates
 # a DRAFT GitHub Release `server-v<version>`, with the version in crates/server-cli/Cargo.toml and
 # that version's notes from crates/server-cli/CHANGELOG.md. When publishing it, leave "Set as the
 # latest release" unticked: that mark is for the client.
@@ -49,36 +49,33 @@ jobs:
           fi
 
   build:
-    name: linux-${{ matrix.arch }}
+    name: linux-x64
     needs: version
-    runs-on: ${{ matrix.os }}
-    strategy:
-      # Static programs (musl), so they run on any distribution.
-      matrix:
-        include:
-          - { arch: x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { arch: arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    runs-on: ubuntu-latest
+    env:
+      # Static program (musl), so it runs on any distribution. Only x64 for now; for arm64, the
+      # same steps work on ubuntu-24.04-arm with aarch64-unknown-linux-musl.
+      TARGET: x86_64-unknown-linux-musl
+      PKG_DIR: oxiwg-server-linux-x64
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ env.TARGET }}
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-about
       # Fills dist/oxiwg-server-linux-<arch>/ (see xtask/src/main.rs); sets PKG.
       - name: Build and package
         run: |
-          cargo xtask dist-server --target ${{ matrix.target }}
+          cargo xtask dist-server --target $TARGET
           "dist/$PKG_DIR/oxiwg-server" --version
           tar -C dist -czf "$PKG_DIR.tar.gz" "$PKG_DIR"
-        env:
-          PKG_DIR: oxiwg-server-linux-${{ matrix.arch }}
       # Already a .tar.gz, which keeps the executable bit that artifacts lose.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: oxiwg-server-linux-${{ matrix.arch }}
-          path: oxiwg-server-linux-${{ matrix.arch }}.tar.gz
+          name: ${{ env.PKG_DIR }}
+          path: ${{ env.PKG_DIR }}.tar.gz
           retention-days: 30
 
   release:

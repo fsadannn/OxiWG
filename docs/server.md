@@ -13,7 +13,8 @@ everything keeps working as before.
 
 It has its own versions, apart from the OxiWG client: on the
 [Releases page](https://github.com/fsadannn/OxiWG/releases?q=server-v) they are the ones called
-`server-v…`. On the server (`x64` for most; `arm64` for a Raspberry Pi or an ARM cloud server):
+`server-v…`. On the server (x64 only for now;
+for ARM, [build it](DEVELOPMENT.md#server-tool-cargo-xtask-dist-server)):
 
 ```sh
 curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.1.0/oxiwg-server-linux-x64.tar.gz
