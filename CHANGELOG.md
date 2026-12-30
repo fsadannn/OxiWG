@@ -23,6 +23,10 @@ What changes for people who use OxiWG, newest version first. The format follows
   from the server, if it has a persistent keepalive. Before, it waited until some program sent something.
 - **Userspace and TAP:** the first packet after the computer slept could be lost, and both sides
   connecting at the same time could take several tries.
+- **Windows:** tunnels saved while OxiWG was installed as a system service could not be connected after
+  turning that off, and the other way round (_Key not valid for use in specified state_). Existing tunnels
+  are converted when this version starts; one saved before the last switch has to be imported again, or
+  switch back once so that it is converted too.
 
 ## [0.1.5] - 2026-12-29
 

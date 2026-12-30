@@ -99,7 +99,9 @@ Offline, put both DLLs for your architecture and the installer renamed to `tap-w
 and build with `OXIWG_DLL_DIR=<folder>`. At runtime they are extracted to `%ProgramFiles%\OxiWG\lib` (only
 administrators can write there), their SHA-256 is checked and they are loaded by full path. Adapters are
 named `OxiWG`. DNS uses `SetInterfaceDnsSettings` (Windows 10 2004+). The kill switch uses WFP.
-Tunnel files are encrypted with DPAPI for the service account.
+Tunnel files are encrypted with DPAPI for the computer, not for one account: the installed service
+(SYSTEM) and the on-demand helper (the user, elevated) open the same ones. Other users are kept out by the
+files' access list (SYSTEM and administrators only), and a file somebody else created is refused.
 
 **macOS.** Creates a `utunN` interface. DNS is changed on every network service with `networksetup`
 and restored on teardown. The kill switch and DNS protection load pf rules into the `com.apple/oxiwg`
@@ -434,7 +436,8 @@ version in a comment next to it; update both together.
 
 The _Windows test_ workflow installs OxiWG on GitHub's Windows runners and uses it: engine changes
 over and over (every other round with traffic), the kill switch, the IPv6 block, the MTU, connecting
-with no network, the on-demand helper and uninstalling. It tests the branch it is started on, or a
+with no network, the on-demand helper, upgrading a published version that has tunnels saved (**from**,
+`v0.1.5` unless you change it) and uninstalling. It tests the branch it is started on, or a
 published release (**release**, e.g. `v0.1.5`), which is quicker because only the test server is built.
 The results are in the run's summary; the full list and OxiWG's logs are in its artifacts.
 
