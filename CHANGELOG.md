@@ -9,6 +9,20 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 - **Linux:** updated the D-Bus library (zbus) that the tray icon and the notifications use. Another
   program on the same desktop session could make OxiWG's window use a lot of memory or lose its tray icon.
+- **Userspace and TAP:** security review of the WireGuard engine, with fixes. None of the problems showed
+  keys or traffic with a normal configuration. After 100 handshake messages, or a flood of them, the
+  engine asked every new connection for an extra check until the tunnel was restarted; garbage packets
+  cost more processor time than they should; and a forged message could make a server that no longer
+  answers look alive.
+
+### Fixed
+
+- Changing from the Userspace or TAP engine to Kernel left the tunnel without traffic for up to half a
+  minute.
+- **Userspace and TAP:** the tunnel keeps trying to reconnect after a minute and a half without an answer
+  from the server, if it has a persistent keepalive. Before, it waited until some program sent something.
+- **Userspace and TAP:** the first packet after the computer slept could be lost, and both sides
+  connecting at the same time could take several tries.
 
 ## [0.1.5] - 2026-12-29
 
