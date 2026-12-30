@@ -78,7 +78,8 @@ mod windows {
     use std::ptr::{null, null_mut};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_INVALID_OWNER, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree, NTE_BAD_KEY_STATE,
+        ERROR_FILE_NOT_FOUND, ERROR_INVALID_OWNER, ERROR_PATH_NOT_FOUND, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+        LocalFree, NTE_BAD_KEY_STATE,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
@@ -178,7 +179,14 @@ mod windows {
             let flags = CRYPTPROTECT_UI_FORBIDDEN;
             if CryptUnprotectData(&input, &mut description, null(), null(), null(), flags, &mut out) == 0 {
                 let e = io::Error::last_os_error();
-                return Err(if e.raw_os_error() == Some(NTE_BAD_KEY_STATE) {
+                // The helper gets the first one for a file of the service. The service gets one of
+                // the others for a file of the user: SYSTEM has no folder with that user's keys.
+                let other_account = [
+                    NTE_BAD_KEY_STATE,
+                    ERROR_FILE_NOT_FOUND as i32,
+                    ERROR_PATH_NOT_FOUND as i32,
+                ];
+                return Err(if e.raw_os_error().is_some_and(|c| other_account.contains(&c)) {
                     io::Error::other(
                         "an older OxiWG saved this tunnel for the other way of running it (installed as a \
                          service, or started on demand) and it can't be opened from this one: switch back \

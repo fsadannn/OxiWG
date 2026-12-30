@@ -320,9 +320,10 @@ function Use-Service {
 }
 
 # A saved tunnel can be opened, and works.
-function Check-Tunnel([string] $name, [string] $when) {
-    Check "$when`: '$name' connects and carries traffic" {
-        $r = Run $cli @('connect', $name) 60
+# (Not `$name`: the block would see the one of Check.)
+function Check-Tunnel([string] $tunnel, [string] $when) {
+    Check "$when`: '$tunnel' connects and carries traffic" {
+        $r = Run $cli @('connect', $tunnel) 60
         if ($r.Code -ne 0) { return "$($r.Text)" }
         $ms = Wait-For 20 { Ping $inside }
         [void] (Oxi @('disconnect'))
