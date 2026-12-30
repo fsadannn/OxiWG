@@ -675,3 +675,23 @@ fn icmp_status(code: u32) -> String {
     };
     format!("{name} (ICMP status {code})")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The latency of a computer or router that refuses the port. With Windows's defaults the
+    /// refusal takes about two seconds to arrive, longer than the probes wait.
+    #[test]
+    fn a_refused_connection_is_reported_at_once() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = l.local_addr().unwrap();
+        let timeout = std::time::Duration::from_millis(900);
+        tcp_connect(target, timeout).unwrap();
+        drop(l);
+        let start = std::time::Instant::now();
+        let e = tcp_connect(target, timeout).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::ConnectionRefused);
+        assert!(start.elapsed().as_millis() < 400, "{:?}", start.elapsed());
+    }
+}
