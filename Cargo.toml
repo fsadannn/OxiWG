@@ -24,6 +24,7 @@ oxiwg-platform-linux = { path = "crates/platform-linux" }
 oxiwg-platform-mac = { path = "crates/platform-mac" }
 oxiwg-platform-win = { path = "crates/platform-win" }
 oxiwg-reports = { path = "crates/reports" }
+oxiwg-server = { path = "crates/server" }
 
 # External
 base64 = "0.23"

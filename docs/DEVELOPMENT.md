@@ -37,6 +37,8 @@ OxiWG is one Cargo workspace split into three programs:
 | `oxiwg-reports`                          | Local crash reports (panic hook, every build) and, with the `usage-log` feature, the usage log, verbose mode, scrubbing and the zip export |
 | `oxiwg-cli`                              | `oxiwg` command                                                                                                                            |
 | `oxiwg-tray`                             | Tray app with an on-demand iced window                                                                                                     |
+| `oxiwg-server`                           | Managing the devices of a `wg-quick` server: edits its `.conf`, applies changes live, backups                                              |
+| `oxiwg-server-cli`                       | `oxiwg-server` command, on top of `oxiwg-server`; not related to `oxiwg-service`                                                           |
 
 ### IPC protocol
 
@@ -131,6 +133,27 @@ switch off, except to the local network, the allowed adapters and an IPv6 endpoi
 dropping, so programs fall back to IPv4 at once. If that is all the firewall has to do and it fails (no
 `nft`), the tunnel still connects, with a warning in the log.
 
+### The server tool
+
+`oxiwg-server` (library) and `oxiwg-server-cli` (the `oxiwg-server` command) run on a WireGuard server,
+apart from the three programs above. The library has all the logic so that another front end can use it.
+
+- **The `.conf` is the only source of truth.** `document.rs` keeps the file as lines and changes only
+  those of one device; comments, `PostUp` and unknown settings stay byte for byte. Names and key dates
+  are comments inside `[Peer]` (`# Name = …`, `# KeysSince = …`); a paused device has its lines commented
+  with `#paused# `. It refuses files it can't read without guessing.
+- **Plan, then commit.** Each change is a `Plan` with the new text and the `Step`s for the running
+  interface. `Admin::commit` takes a lock, checks that the file is still the one it planned on, saves a
+  backup, replaces the file atomically and applies the steps. If a step fails, everything goes back.
+- **`wg set`, not `wg syncconf`.** Steps come from comparing the old and the new file, so peers that only
+  the running interface has are never dropped. Routes follow `wg-quick`'s rules, `Table` included.
+- **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
+- Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
+
+There is no WireGuard module in many containers; to try it for real there, install `wireguard-tools` and
+`wireguard-go` (`wg-quick` falls back to it) and use network namespaces. `--config-dir` works on a copy
+without touching any interface.
+
 ### The window
 
 The tray window uses [iced](https://iced.rs). It renders with wgpu by default; the status card is a WGSL
@@ -192,6 +215,29 @@ with `build.rs`. A new Windows component only needs its license file in `third-p
 in `third-party/README.md`. The Rust crates' notices come from `cargo about` with
 [`about.toml`](../about.toml) (keep its `accepted` list in sync with `deny.toml`) and the
 [`about.hbs`](../about.hbs) template.
+
+### Server tool (`cargo xtask dist-server`)
+
+Builds only `oxiwg-server` into `dist/oxiwg-server-linux-<arch>/`, with its guide and licenses. Use a musl
+target for a static program that runs on any distribution:
+
+```sh
+rustup target add x86_64-unknown-linux-musl
+cargo xtask dist-server --target x86_64-unknown-linux-musl
+```
+
+**Releases.** Each program has its own versions, tags and releases, so one can come out without the
+others:
+
+| Program      | Tag                 | Version in                    | Changelog                                                            | Workflow              |
+| ------------ | ------------------- | ----------------------------- | -------------------------------------------------------------------- | --------------------- |
+| Client       | `v<version>`        | `Cargo.toml` (workspace)      | [CHANGELOG.md](../CHANGELOG.md)                                      | _Release build_       |
+| Server tool  | `server-v<version>` | `crates/server-cli/Cargo.toml` | [crates/server-cli/CHANGELOG.md](../crates/server-cli/CHANGELOG.md) | _Release server tool_ |
+
+To release the server tool, bump the version there and in `crates/server/Cargo.toml`, add its section to
+the changelog, update the version in [server.md](server.md), and run _Release server tool_ with
+**draft_release** ticked. Only the client is marked as GitHub's _latest_ release: leave that box unticked
+when publishing the others.
 
 ### Windows installer (`cargo xtask dist --installer`)
 
@@ -379,6 +425,7 @@ version in a comment next to it; update both together.
 | ----------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CI                            | [ci.yml](../.github/workflows/ci.yml)           | fmt, clippy and tests on Windows, macOS and Linux                                                                                                                                                                                                                                                         |
 | Release build                 | [release.yml](../.github/workflows/release.yml) | `cargo xtask dist` (or `dist-log` with **usage_log** ticked) for Windows (default) or all platforms, plus the Windows setup program (`--installer`); the packages are run artifacts for 30 days. With **release_tag** (`v` + the `Cargo.toml` version, e.g. `v0.1.0`) it also creates a _draft_ GitHub Release with one zip per platform and the setup program; review it and publish it from the Releases page |
+| Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 and arm64 Linux; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
 | Windows test                  | [windows-test.yml](../.github/workflows/windows-test.yml) | Installs OxiWG on Windows runners and tries it for real: see [below](#windows-test) |
 | Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
 | Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |

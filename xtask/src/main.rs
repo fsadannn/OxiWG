@@ -18,6 +18,10 @@
 //! `cargo xtask dist-log` builds the same release binaries with the `usage-log` feature (local
 //! usage log, verbose mode, zip export); its folder ends in `-usagelog`.
 //!
+//! `cargo xtask dist-server` builds `oxiwg-server`, the server administration command, and
+//! collects it with the licenses in `dist/oxiwg-server-linux-<arch>/`. Use a `-musl` target for a
+//! program that runs on any distribution.
+//!
 //! With `--installer` (Windows targets), the folder is also turned into a setup program with
 //! NSIS (`installer/windows/oxiwg.nsi`): `dist/oxiwg-<version>-windows-x64-setup.exe`.
 
@@ -34,6 +38,11 @@ const PACKAGES: &[&str] = &["oxiwg-service", "oxiwg-cli", "oxiwg-tray"];
 const USAGE_LOG_FEATURES: &str = "oxiwg-service/usage-log,oxiwg-tray/usage-log,oxiwg-cli/usage-log";
 /// Binaries copied from those packages (without the `.exe` suffix).
 const BINARIES: &[&str] = &["oxiwg-tray", "oxiwg-service", "oxiwg"];
+/// Package and binary of the server tool (`dist-server`), packaged on its own.
+const SERVER_PACKAGE: &str = "oxiwg-server-cli";
+const SERVER_BINARY: &str = "oxiwg-server";
+const SERVER_MANIFEST: &str = "crates/server-cli/Cargo.toml";
+const SERVER_FILES: &[&str] = &["docs/server.md", "LICENSE-MIT", "LICENSE-APACHE"];
 /// Files copied for every platform, relative to the workspace root.
 const FILES: &[&str] = &["README.md", "LICENSE-MIT", "LICENSE-APACHE"];
 /// Extra files for Windows builds.
@@ -64,6 +73,9 @@ Commands:
   dist      Build release binaries and collect them in dist/
   dist-log  Same, as the usage-log build: local usage log, verbose mode and zip export
             (folder name ends in -usagelog)
+  dist-server
+            Only oxiwg-server, the command for WireGuard servers (Linux targets; use
+            x86_64-unknown-linux-musl or aarch64-unknown-linux-musl to run on any distribution)
   help      Show this help
 
 Options for dist and dist-log:
@@ -88,6 +100,7 @@ fn main() -> ExitCode {
                 ..opts
             })
         }),
+        Some("dist-server") => DistOptions::parse(&args[1..]).and_then(|opts| dist_server(&opts)),
         None | Some("help" | "-h" | "--help") => {
             print!("{USAGE}");
             Ok(())
@@ -200,7 +213,7 @@ fn dist(opts: &DistOptions) -> Result<()> {
     if opts.no_notices {
         println!("Skipping {THIRD_PARTY}/rust-dependencies.txt (--no-notices)");
     } else {
-        rust_notices(&root, &target, &third_party.join("rust-dependencies.txt"))?;
+        rust_notices(&root, &target, None, &third_party.join("rust-dependencies.txt"))?;
     }
 
     println!("\nPackaged {}", out.display());
@@ -224,6 +237,57 @@ fn dist(opts: &DistOptions) -> Result<()> {
         github_env("SETUP", &setup)?;
     }
     Ok(())
+}
+
+/// `dist-server`: a folder with `oxiwg-server` and its notices. Its name has no version, so that
+/// the link to the latest release's file never changes.
+fn dist_server(opts: &DistOptions) -> Result<()> {
+    let root = workspace_root();
+    let target = match &opts.target {
+        Some(t) => t.clone(),
+        None => host_triple()?,
+    };
+    if !target.contains("linux") {
+        return Err(format!("oxiwg-server is for Linux only (target: {target})"));
+    }
+    if opts.installer {
+        return Err("dist-server has no --installer".to_string());
+    }
+    if !opts.no_notices {
+        ensure_cargo_about()?;
+    }
+    if !opts.no_build {
+        run(Command::new(cargo()).current_dir(&root).args([
+            "build",
+            "--release",
+            "--locked",
+            "--target",
+            &target,
+            "-p",
+            SERVER_PACKAGE,
+        ]))?;
+    }
+    let platform = platform_name(&target);
+    let name = format!("oxiwg-server-{}", platform.trim_end_matches("-musl"));
+    let out = opts.out.clone().unwrap_or_else(|| root.join("dist")).join(&name);
+    if out.exists() {
+        fs::remove_dir_all(&out).map_err(|e| format!("remove {}: {e}", out.display()))?;
+    }
+    fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let binary = target_dir(&root)?
+        .join(&target)
+        .join("release")
+        .join(SERVER_BINARY);
+    copy(&binary, &out)?;
+    for file in SERVER_FILES {
+        copy(&root.join(file), &out)?;
+    }
+    if !opts.no_notices {
+        let dest = out.join("THIRD-PARTY.txt");
+        rust_notices(&root, &target, Some(SERVER_MANIFEST), &dest)?;
+    }
+    println!("\nPackaged {}", out.display());
+    github_env("PKG", &name)
 }
 
 /// Appends `key=value` to `$GITHUB_ENV` when running in GitHub Actions.
@@ -390,13 +454,18 @@ fn ensure_cargo_about() -> Result<()> {
     }
 }
 
-/// The license texts of every crate in the workspace's dependency graph for `target`, via
+/// The license texts of every crate in the dependency graph for `target`, of the whole workspace
+/// or of one package (`manifest`), via
 /// cargo-about (`about.toml` and `about.hbs` at the workspace root).
-fn rust_notices(root: &Path, target: &str, dest: &Path) -> Result<()> {
+fn rust_notices(root: &Path, target: &str, manifest: Option<&str>, dest: &Path) -> Result<()> {
     println!("Generating Rust dependency notices with cargo-about");
     let mut cmd = Command::new(cargo());
     cmd.current_dir(root)
-        .args(["about", "generate", "--workspace", "--locked", "--fail"])
+        .args(["about", "generate", "--locked", "--fail"])
+        .args(match manifest {
+            Some(path) => vec!["--manifest-path", path],
+            None => vec!["--workspace"],
+        })
         .args(["--target", target])
         .arg("--output-file")
         .arg(dest)

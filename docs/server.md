@@ -1,0 +1,99 @@
+# Managing a WireGuard server
+
+`oxiwg-server` manages the devices of a WireGuard server that runs on Linux with `wg-quick`. It edits the
+server's own `/etc/wireguard/wg0.conf`, so there is nothing to migrate: if you delete the program,
+everything keeps working as before.
+
+- Changes apply right away and don't disconnect the other devices.
+- Your comments, `PostUp` lines and anything else you wrote in the file stay as they are.
+- Every new or rotated device gets a preshared key.
+- A device's private key is shown once and never saved on the server.
+
+## Install
+
+It has its own versions, apart from the OxiWG client: on the
+[Releases page](https://github.com/fsadannn/OxiWG/releases?q=server-v) they are the ones called
+`server-v…`. On the server (`x64` for most; `arm64` for a Raspberry Pi or an ARM cloud server):
+
+```sh
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.1.0/oxiwg-server-linux-x64.tar.gz
+tar -xzf oxiwg-server-linux-x64.tar.gz
+sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
+```
+
+It needs `wireguard-tools` and `iproute2`, which a server with `wg-quick` already has. To update it, do
+the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server` and, if you don't want the backups,
+`/var/lib/oxiwg-server`.
+
+## First steps
+
+```sh
+sudo oxiwg-server list
+sudo oxiwg-server setup --endpoint vpn.example.com
+sudo oxiwg-server backup original
+```
+
+`list` changes nothing: it shows the devices you already have. Their names come from your comments; give
+them others with `rename`. `setup` saves what the `.conf` doesn't say: the server's public name or address,
+which goes into each new device's configuration. It uses the server's `ListenPort` unless you add another
+port. Alone, `setup` shows what new devices get, and these options change it:
+
+| Option          | Default           |                                                  |
+| --------------- | ----------------- | ------------------------------------------------ |
+| `--dns`         | `1.1.1.1`         | Addresses separated by commas, or `none`         |
+| `--allowed-ips` | `0.0.0.0/0, ::/0` | What goes through the VPN; everything by default |
+| `--mtu`         | `auto`            |                                                  |
+| `--keepalive`   | `25`              | Seconds, or `off`                                |
+
+If you want to practice first, copy the `.conf` to another folder and add `--config-dir <folder>` to any
+command: it never touches the running VPN. `--dry-run` shows what a command would do.
+
+## Devices
+
+A device is its name, its address or the start of its public key.
+
+```sh
+sudo oxiwg-server add ana-phone          # keys, a free address and a QR code
+sudo oxiwg-server pause ana-phone        # disconnect it, keep it for later
+sudo oxiwg-server resume ana-phone
+sudo oxiwg-server rotate ana-phone       # new keys and QR code, same address
+sudo oxiwg-server rename ana-phone ana
+sudo oxiwg-server remove ana
+```
+
+- **QR code:** scan it with the WireGuard app. It needs about 70 columns; on a phone, make the terminal's
+  text smaller or turn it. If it doesn't fit, nothing is changed.
+- **As text:** `--conf`. To get a file on your computer in one step:
+  `ssh server sudo oxiwg-server add laptop --conf > laptop.conf`.
+- **Rotate** disconnects the device until it gets the new configuration. It also adds the preshared key to
+  a device that had none (`list` marks them).
+- A paused device keeps its address. After `resume`, it may take around 15 seconds to connect again.
+- If a command would disconnect the device you are connected through, it warns you first.
+
+## Backups
+
+A backup is taken before every change, and the last 50 are kept. You can also save your own, which stay
+until you delete them.
+
+```sh
+sudo oxiwg-server undo                   # take back the last change; again, the one before
+sudo oxiwg-server backup before-trip     # save one with a name
+sudo oxiwg-server backups                # list them
+sudo oxiwg-server restore before-trip    # go back to one, by name or number
+sudo oxiwg-server delete-backup before-trip
+```
+
+`restore` is one more change, so `undo` takes it back. Going back also brings back removed devices and the
+old keys of rotated ones. If you edited the file by hand after the last change, `undo` stops instead of
+losing your edit.
+
+The backups are in `/var/lib/oxiwg-server`, readable only by root, because they hold the server's private
+key. They are on the same disk as the server: copy that folder elsewhere if you want to survive losing it.
+
+## If something is refused
+
+- **`SaveConfig = true`:** with it, `wg-quick` rewrites the file every time the VPN stops, and would erase
+  names and paused devices. Turn it off once with `sudo oxiwg-server setup --save-config off`.
+- **Several interfaces:** choose one with `-i wg0`.
+- **A device that is "running, not in the file":** someone added it with `wg set`. It works until the next
+  restart. To keep it, add it to the file as a `[Peer]`.
