@@ -347,6 +347,16 @@ mod tests {
         fn firewall(&self) -> Box<dyn oxiwg_platform::Firewall> {
             Box::new(oxiwg_platform::stub::Unimplemented)
         }
+        /// Windows takes about two seconds to report a refusal unless told otherwise, as its real
+        /// platform does (and tests).
+        fn tcp_connect(&self, target: SocketAddr, timeout: Duration) -> io::Result<()> {
+            let timeout = if cfg!(windows) {
+                Duration::from_secs(10)
+            } else {
+                timeout
+            };
+            std::net::TcpStream::connect_timeout(&target, timeout).map(drop)
+        }
     }
 
     #[test]
