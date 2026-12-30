@@ -226,7 +226,18 @@ rustup target add x86_64-unknown-linux-musl
 cargo xtask dist-server --target x86_64-unknown-linux-musl
 ```
 
-The "Release build" workflow builds x64 and arm64 with _Platforms_ set to `server` or `all`.
+**Releases.** Each program has its own versions, tags and releases, so one can come out without the
+others:
+
+| Program      | Tag                 | Version in                    | Changelog                                                            | Workflow              |
+| ------------ | ------------------- | ----------------------------- | -------------------------------------------------------------------- | --------------------- |
+| Client       | `v<version>`        | `Cargo.toml` (workspace)      | [CHANGELOG.md](../CHANGELOG.md)                                      | _Release build_       |
+| Server tool  | `server-v<version>` | `crates/server-cli/Cargo.toml` | [crates/server-cli/CHANGELOG.md](../crates/server-cli/CHANGELOG.md) | _Release server tool_ |
+
+To release the server tool, bump the version there and in `crates/server/Cargo.toml`, add its section to
+the changelog, update the version in [server.md](server.md), and run _Release server tool_ with
+**draft_release** ticked. Only the client is marked as GitHub's _latest_ release: leave that box unticked
+when publishing the others.
 
 ### Windows installer (`cargo xtask dist --installer`)
 
@@ -414,6 +425,7 @@ version in a comment next to it; update both together.
 | ----------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CI                            | [ci.yml](../.github/workflows/ci.yml)           | fmt, clippy and tests on Windows, macOS and Linux                                                                                                                                                                                                                                                         |
 | Release build                 | [release.yml](../.github/workflows/release.yml) | `cargo xtask dist` (or `dist-log` with **usage_log** ticked) for Windows (default) or all platforms, plus the Windows setup program (`--installer`); the packages are run artifacts for 30 days. With **release_tag** (`v` + the `Cargo.toml` version, e.g. `v0.1.0`) it also creates a _draft_ GitHub Release with one zip per platform and the setup program; review it and publish it from the Releases page |
+| Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 and arm64 Linux; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
 | Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
 | Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |
 

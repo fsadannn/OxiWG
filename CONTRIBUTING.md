@@ -26,7 +26,8 @@ test results on real machines and pull requests are all welcome.
   [deny.toml](deny.toml)).
 - If you change IPC messages, bump `PROTOCOL_VERSION`.
 - Never log private keys; the diagnostics report and the usage log must stay key-free.
-- If users will notice the change, add a line under _Unreleased_ in [CHANGELOG.md](CHANGELOG.md).
+- If users will notice the change, add a line under _Unreleased_ in [CHANGELOG.md](CHANGELOG.md)
+  (for `oxiwg-server`, in [its own](crates/server-cli/CHANGELOG.md)).
 - Say in the PR what you tested and on which OS.
 
 ## License

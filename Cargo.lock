@@ -3285,7 +3285,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
  "ipnet",
  "oxiwg-config",
@@ -3299,7 +3299,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server-cli"
-version = "0.1.5"
+version = "0.1.0"
 dependencies = [
  "oxiwg-server",
  "qrcodegen",

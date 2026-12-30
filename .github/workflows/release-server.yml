@@ -1,0 +1,107 @@
+# Builds oxiwg-server, the command for WireGuard servers, apart from the client.
+# Manual only: Actions tab → "Release server tool" → Run workflow.
+# Locally, `cargo xtask dist-server --target <triple>` builds the same folder.
+# The programs show up under the run's "Artifacts". With "draft_release" ticked, it also creates
+# a DRAFT GitHub Release `server-v<version>`, with the version in crates/server-cli/Cargo.toml and
+# that version's notes from crates/server-cli/CHANGELOG.md. When publishing it, leave "Set as the
+# latest release" unticked: that mark is for the client.
+name: Release server tool
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: "Create a draft GitHub Release server-v<version>"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Before building: the version, and that it isn't released already.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ inputs.draft_release }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/server-cli/Cargo.toml)
+          tag="server-v$version"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if [ "$DRAFT" = true ]; then
+            if ! grep -qF "## [$version]" crates/server-cli/CHANGELOG.md; then
+              echo "::error::crates/server-cli/CHANGELOG.md has no section [$version]"
+              exit 1
+            fi
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              echo "::error::$tag already exists: bump the version in crates/server-cli/Cargo.toml"
+              exit 1
+            fi
+          fi
+
+  build:
+    name: linux-${{ matrix.arch }}
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # Static programs (musl), so they run on any distribution.
+      matrix:
+        include:
+          - { arch: x64, os: ubuntu-latest, target: x86_64-unknown-linux-musl }
+          - { arch: arm64, os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-about
+      # Fills dist/oxiwg-server-linux-<arch>/ (see xtask/src/main.rs); sets PKG.
+      - name: Build and package
+        run: |
+          cargo xtask dist-server --target ${{ matrix.target }}
+          "dist/$PKG_DIR/oxiwg-server" --version
+          tar -C dist -czf "$PKG_DIR.tar.gz" "$PKG_DIR"
+        env:
+          PKG_DIR: oxiwg-server-linux-${{ matrix.arch }}
+      # Already a .tar.gz, which keeps the executable bit that artifacts lose.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: oxiwg-server-linux-${{ matrix.arch }}
+          path: oxiwg-server-linux-${{ matrix.arch }}.tar.gz
+          retention-days: 30
+
+  release:
+    if: inputs.draft_release
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          # This version's section of the changelog, without its heading.
+          awk -v heading="## [${TAG#server-v}]" \
+            '/^## \[/ { on = index($0, heading) == 1; next } on' \
+            crates/server-cli/CHANGELOG.md > notes.md
+          echo "How to install and use it: [guide](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/server.md)." >> notes.md
+          gh release create "$TAG" assets/*.tar.gz --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --draft --latest=false --title "OxiWG server tool ${TAG#server-v}" --notes-file notes.md

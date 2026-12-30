@@ -11,16 +11,18 @@ everything keeps working as before.
 
 ## Install
 
-On the server (`x64` for most; `arm64` for a Raspberry Pi or an ARM cloud server):
+It has its own versions, apart from the OxiWG client: on the
+[Releases page](https://github.com/fsadannn/OxiWG/releases?q=server-v) they are the ones called
+`server-v…`. On the server (`x64` for most; `arm64` for a Raspberry Pi or an ARM cloud server):
 
 ```sh
-curl -LO https://github.com/fsadannn/OxiWG/releases/latest/download/oxiwg-server-linux-x64.tar.gz
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.1.0/oxiwg-server-linux-x64.tar.gz
 tar -xzf oxiwg-server-linux-x64.tar.gz
 sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 ```
 
 It needs `wireguard-tools` and `iproute2`, which a server with `wg-quick` already has. To update it, do
-the same again. To remove it, delete `/usr/local/bin/oxiwg-server` and, if you don't want the backups,
+the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server` and, if you don't want the backups,
 `/var/lib/oxiwg-server`.
 
 ## First steps

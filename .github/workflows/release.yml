@@ -1,4 +1,5 @@
-# Release builds, ready to download and test.
+# Release builds of the client, ready to download and test. The server tool has its own versions
+# and workflow (release-server.yml).
 # Manual only: Actions tab → "Release build" → Run workflow (on whichever branch you want).
 # Locally, `cargo xtask dist` builds the same folder for your machine (xtask/src/main.rs).
 # Tick "usage_log" for the usage-log build (`cargo xtask dist-log`): local usage log, verbose
@@ -114,5 +115,9 @@ jobs:
             fi
           done
           cd ../assets
+          # Notes since the client's previous release: the repository also has releases of other
+          # programs, with other tags (server-v…).
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 100 \
+            --json tagName --jq '[.[].tagName | select(test("^v[0-9]"))][0] // ""')
           gh release create "$TAG" ./* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --draft --title "OxiWG $TAG" --generate-notes
+            --draft --title "OxiWG $TAG" --generate-notes ${previous:+--notes-start-tag "$previous"}

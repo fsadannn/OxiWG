@@ -267,7 +267,8 @@ The service must be running: start the tray app, install the system service, or 
 
 If your WireGuard server is a Linux machine with `wg-quick`, `oxiwg-server` saves you from editing its
 `.conf` by hand: it adds, pauses, rotates and removes devices, shows a QR code for each new one and keeps
-backups. It is a separate program, used on the server over SSH. See the [server guide](docs/server.md).
+backups. It is a separate program, used on the server over SSH. It has its own versions and
+[releases](https://github.com/fsadannn/OxiWG/releases?q=server-v). See the [server guide](docs/server.md).
 
 ## Usage-log build
 
