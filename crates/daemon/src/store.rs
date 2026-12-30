@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use oxiwg_config::{ParseError, TunnelConfig};
 use oxiwg_ipc::TunnelSettings;
 use thiserror::Error;
+use tracing::{info, warn};
 
-use crate::secret::{CONF_EXT, protect, unprotect};
+use crate::secret::{self, CONF_EXT};
 
 #[derive(Debug, Error)]
 pub enum StoreError {
@@ -64,12 +65,32 @@ impl Store {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         fs::create_dir_all(&dir)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))?;
+        match secret::restrict_dir(&dir) {
+            // Each file is private by itself there; the folder only adds to it.
+            Err(e) if cfg!(windows) => warn!(error = %e, "could not restrict the tunnels' folder"),
+            r => r?,
         }
-        Ok(Store { dir })
+        let store = Store { dir };
+        store.convert_outdated();
+        Ok(store)
+    }
+
+    /// Saves again the tunnels only this account can open (see [`secret`]).
+    fn convert_outdated(&self) {
+        for name in self.names().unwrap_or_default() {
+            let path = self.conf_path(&name);
+            let converted = secret::read(&path).and_then(|c| {
+                if c.outdated {
+                    write_private(&path, &secret::protect(&c.data)?)?;
+                }
+                Ok(c.outdated)
+            });
+            match converted {
+                Ok(true) => info!(%name, "tunnel file converted for the service and the on-demand helper"),
+                Ok(false) => {}
+                Err(e) => warn!(%name, error = %e, "can't open this tunnel's file"),
+            }
+        }
     }
 
     pub fn dir(&self) -> &Path {
@@ -113,20 +134,20 @@ impl Store {
     pub fn import(&self, name: &str, conf: &str) -> Result<()> {
         validate_name(name)?;
         conf.parse::<TunnelConfig>()?;
-        write_private(&self.conf_path(name), &protect(conf.as_bytes())?)?;
+        write_private(&self.conf_path(name), &secret::protect(conf.as_bytes())?)?;
         Ok(())
     }
 
     /// The `.conf` as stored, keys included (for the editor).
     pub fn conf_text(&self, name: &str) -> Result<String> {
         self.check(name)?;
-        let bytes = unprotect(&fs::read(self.conf_path(name))?)?;
+        let bytes = secret::read(&self.conf_path(name))?.data;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 
     pub fn config(&self, name: &str) -> Result<TunnelConfig> {
         self.check(name)?;
-        let bytes = unprotect(&fs::read(self.conf_path(name))?)?;
+        let bytes = secret::read(&self.conf_path(name))?.data;
         Ok(String::from_utf8_lossy(&bytes).parse()?)
     }
 
@@ -162,13 +183,6 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    io::Write::write_all(&mut opts.open(&tmp)?, data)?;
+    io::Write::write_all(&mut secret::create_private(&tmp)?, data)?;
     fs::rename(&tmp, path)
 }

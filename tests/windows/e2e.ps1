@@ -486,12 +486,23 @@ try {
         Check 'the history says the service stopped' {
             if ((Oxi @('history')).Text -match '(?m)\sfull\s.*ServiceStopped') { $true } else { ((Oxi @('history')).Text -split "`n")[0] }
         }
-        # The keys are encrypted for whoever saved them: SYSTEM (the service) or this user (the helper).
-        Check 'a tunnel saved by the service opens in the helper' {
-            $r = Run $cli @('connect', 'full')
-            if ($r.Code -eq 0) { $true } else { $r.Text }
+        # The service runs as SYSTEM and the helper as this user: each has to open what the other saved.
+        $r = Run $cli @('connect', 'full')
+        Check 'a tunnel saved by the service opens in the helper' { if ($r.Code -eq 0) { $true } else { $r.Text } }
+        [void] (Oxi @('import', (Join-Path $Out 'full.conf'), 'helper'))
+        Check 'only SYSTEM and administrators may open the tunnel files' {
+            $allowed = 'S-1-5-18', 'S-1-5-32-544', 'S-1-3-4' # SYSTEM, administrators, the owner
+            foreach ($f in Get-ChildItem (Join-Path $data 'tunnels') -Filter '*.conf.dpapi') {
+                $acl = Get-Acl $f.FullName
+                $sid = [System.Security.Principal.SecurityIdentifier]
+                $others = @($acl.GetAccessRules($true, $true, $sid).IdentityReference.Value | Where-Object { $_ -notin $allowed })
+                $owner = $acl.GetOwner($sid).Value
+                if ($others -or $owner -notin 'S-1-5-18', 'S-1-5-32-544') { return "$($f.Name): owner $owner, also $($others -join ', ')" }
+            }
+            $true
         }
-        [void] (Oxi @('import', (Join-Path $Out 'full.conf'), 'full'))
+        # Versions up to 0.1.5 can't open it: the rest is tried with one the helper saved.
+        if ($r.Code -ne 0) { [void] (Oxi @('import', (Join-Path $Out 'full.conf'), 'full')) }
         [void] (Oxi @('connect', 'full'))
         Switch-Engine 'full' 'Kernel' 'Userspace' 'helper'
         Switch-Engine 'full' 'Userspace' 'TAP' 'helper'
@@ -499,6 +510,11 @@ try {
         $r = Run $service @('stop') 60
         Check 'the helper stops with a tunnel up' { if ($null -ne (Wait-For 15 { -not (Get-Process oxiwg-service -ErrorAction SilentlyContinue) })) { $true } else { "exit code $($r.Code) $($r.Text)" } }
         Check-Direct 'after that'
+        $r = Run $service @('install') 60
+        Check 'the service is installed again' { if ($r.Code -eq 0 -and $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' })) { $true } else { "exit code $($r.Code) $($r.Text)" } }
+        $r = Run $cli @('connect', 'helper')
+        Check 'a tunnel saved by the helper opens in the service' { if ($r.Code -eq 0) { $true } else { $r.Text } }
+        [void] (Oxi @('disconnect'))
     }
 
     Part 'Logs' {
