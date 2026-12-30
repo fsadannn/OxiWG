@@ -28,8 +28,8 @@ oxiwg-reports = { path = "crates/reports" }
 # External
 base64 = "0.23"
 # Our fork of cloudflare/boringtun: the protocol core only, plus security fixes. Upgrade by
-# moving the tag (or commit); see "The boringtun fork" in docs/DEVELOPMENT.md.
-boringtun = { git = "https://github.com/fsadannn/boringtun-oxiwg", rev = "bcd881a8844d7f816b2c8b2b34545ce96bcd6f7e" } # 0.8.0-oxiwg.4
+# moving the tag; see "The boringtun fork" in docs/DEVELOPMENT.md.
+boringtun = { git = "https://github.com/fsadannn/boringtun-oxiwg", tag = "v0.8.0-oxiwg.4" }
 ipnet = { version = "2.12", features = ["serde"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

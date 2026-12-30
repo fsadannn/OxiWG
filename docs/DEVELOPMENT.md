@@ -455,7 +455,7 @@ The userspace engine uses [boringtun-oxiwg](https://github.com/fsadannn/boringtu
 [cloudflare/boringtun](https://github.com/cloudflare/boringtun) with only the protocol core (`noise`) and
 security fixes upstream never merged. Its `FORK.md` lists what was removed and which upstream pull requests
 it carries. The crate is still called `boringtun`, so the code imports it as before. OxiWG pins it by tag
-or commit in the workspace `Cargo.toml`; to upgrade, change it there and run
+in the workspace `Cargo.toml`; to upgrade, release a new tag in the fork, change the tag there and run
 `cargo update -p boringtun`. `deny.toml` allows that git source and no other.
 
 **X25519 backend.** curve25519-dalek (X25519 in boringtun and in the key editor) is built with its
