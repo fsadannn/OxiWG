@@ -9,7 +9,6 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 - **Linux:** updated the D-Bus library (zbus) that the tray icon and the notifications use. Another
   program on the same desktop session could make OxiWG's window use a lot of memory or lose its tray icon.
-
 - **Userspace and TAP:** security review of the WireGuard engine, with fixes. None of the problems showed
   keys or traffic with a normal configuration. After 100 handshake messages, or a flood of them, the
   engine asked every new connection for an extra check until the tunnel was restarted; garbage packets

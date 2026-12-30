@@ -420,8 +420,8 @@ dependencies = [
 
 [[package]]
 name = "boringtun"
-version = "0.8.0-oxiwg.3"
-source = "git+https://github.com/fsadannn/boringtun-oxiwg?tag=v0.8.0-oxiwg.3#09a9915d59fa88b6e0ac281e5ebea6477342b14a"
+version = "0.8.0-oxiwg.4"
+source = "git+https://github.com/fsadannn/boringtun-oxiwg?rev=bcd881a8844d7f816b2c8b2b34545ce96bcd6f7e#bcd881a8844d7f816b2c8b2b34545ce96bcd6f7e"
 dependencies = [
  "aead",
  "blake2",
@@ -435,6 +435,7 @@ dependencies = [
  "subtle",
  "tracing",
  "x25519-dalek",
+ "zeroize",
 ]
 
 [[package]]
