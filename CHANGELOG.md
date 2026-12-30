@@ -5,6 +5,11 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- **Linux:** updated the D-Bus library (zbus) that the tray icon and the notifications use. Another
+  program on the same desktop session could make OxiWG's window use a lot of memory or lose its tray icon.
+
 ## [0.1.5] - 2026-12-29
 
 ### Added
