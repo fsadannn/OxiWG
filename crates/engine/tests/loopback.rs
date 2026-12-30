@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use boringtun::noise::{Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
 use oxiwg_config::TunnelConfig;
 use oxiwg_engine::{EngineOptions, UserspaceEngine};
@@ -179,6 +180,58 @@ fn wrong_key_never_delivers() {
         .send(ipv4(Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1), b"x"))
         .unwrap();
     assert!(b_written.recv_timeout(Duration::from_secs(1)).is_err());
+}
+
+/// A stranger who knows our public key sends more handshakes than the limit: past it they only
+/// get cookie requests, and a second later a real peer connects at the first try.
+#[test]
+fn handshake_flood_gets_cookies_and_passes() {
+    let (a_priv, a_pub) = keypair(6);
+    let (b_priv, b_pub) = keypair(7);
+    let b_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {b_priv}\n[Peer]\nPublicKey = {a_pub}\nAllowedIPs = 10.0.0.2/32\n"
+    )
+    .parse()
+    .unwrap();
+    let (b_dev, _b_inject, b_written) = mem_device();
+    let b = UserspaceEngine::start(&b_conf, b_dev, local()).unwrap();
+    let port = b.local_addr().unwrap().port();
+
+    let b_public = PublicKey::from(&StaticSecret::from([7; 32]));
+    let mut stranger = Tunn::new(StaticSecret::from([8; 32]), b_public, None, None, 9, None);
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let mut buf = [0u8; 256];
+    for _ in 0..130 {
+        let TunnResult::WriteToNetwork(init) = stranger.format_handshake_initiation(&mut buf, true) else {
+            panic!("no initiation");
+        };
+        socket.send_to(init, ("127.0.0.1", port)).unwrap();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut cookies = 0;
+    while let Ok((n, _)) = socket.recv_from(&mut buf) {
+        assert_eq!(
+            (n, buf[0]),
+            (64, 3),
+            "a stranger got something else than a cookie request"
+        );
+        cookies += 1;
+    }
+    assert!((1..=30).contains(&cookies), "{cookies} cookie requests");
+
+    std::thread::sleep(Duration::from_millis(1100));
+    let a_conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {a_priv}\n[Peer]\nPublicKey = {b_pub}\nAllowedIPs = 0.0.0.0/0\nEndpoint = 127.0.0.1:{port}\n"
+    )
+    .parse()
+    .unwrap();
+    let (a_dev, a_inject, _) = mem_device();
+    let _a = UserspaceEngine::start(&a_conf, a_dev, local()).unwrap();
+    let packet = ipv4(Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 1), b"x");
+    a_inject.send(packet.clone()).unwrap();
+    // Less than the 5 s a retry takes.
+    assert_eq!(b_written.recv_timeout(Duration::from_secs(2)).unwrap(), packet);
 }
 
 /// Data messages are padded to a multiple of 16 bytes without going over the device MTU, and
