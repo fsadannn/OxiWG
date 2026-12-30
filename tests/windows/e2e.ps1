@@ -576,12 +576,19 @@ try {
         Use-Service
         [void] (Oxi @('set', 'full', '--engine', 'Userspace'))
         [void] (Oxi @('connect', 'full'))
+        $connected = Get-Date
         $before = Tunnel-Hash 'helper'
         Upgrade
         Check 'the service is kept and answers' { (Get-Service OxiWG).Status -eq 'Running' -and $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' }) }
         [void] (Oxi @('disconnect'))
         Check-Direct 'after upgrading with a tunnel up'
-        Check-Tunnel 'full' 'service, upgraded'
+        # Userspace and TAP dated their handshakes 27 s ahead up to 0.1.5, so the server takes the new
+        # version's for repeated ones until that time has passed; the next retry is at most 5 s later.
+        $r = Run $cli @('connect', 'full') 60
+        $ms = if ($r.Code -eq 0) { Wait-For 45 { Ping $inside } }
+        $since = [math]::Round(((Get-Date) - $connected).TotalSeconds)
+        Add-Result "service, upgraded: 'full' connects and carries traffic" ($null -ne $ms -and ($ms -lt 10000 -or $since -le 35)) "$($r.Text -replace '\s+', ' '), traffic after $ms ms, $since s after the old version connected"
+        if ($r.Code -eq 0) { [void] (Oxi @('disconnect')) }
         Check 'the settings of the tunnel are kept' {
             [void] (Oxi @('connect', 'full'))
             $status = (Oxi @('status')).Text
