@@ -1,0 +1,393 @@
+/* Same colors as the OxiWG window (crates/tray/src/ui/theme.rs). */
+:root {
+  --bg: #111216;
+  --side: #17181d;
+  --card: #1c1e24;
+  --card-hi: #23262e;
+  --field: #191b21;
+  --line: #2a2d36;
+  --text: #eceef3;
+  --muted: #a0a6b5;
+  --copper: #d9783f;
+  --copper-light: #f0a06a;
+  --green: #3dd68c;
+  --amber: #f0b145;
+  --red: #f06b6b;
+  --mono: ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 760px;
+  min-height: 100dvh;
+  padding: 0 16px calc(96px + env(safe-area-inset-bottom));
+  background: var(--bg);
+  color: var(--text);
+  font:
+    16px/1.45 Inter,
+    system-ui,
+    sans-serif;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: 19px;
+}
+
+h2 {
+  font-size: 20px;
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.mono {
+  font-family: var(--mono);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 18px 0 14px;
+}
+
+.title {
+  min-width: 0;
+}
+
+nav {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 4px;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+nav button {
+  flex: 1;
+  min-height: 44px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  color: var(--muted);
+}
+
+nav button[aria-current="true"] {
+  background: linear-gradient(135deg, #6b3a22, #3b2620);
+  border-color: #8a4b2c;
+  color: #ffd9c2;
+}
+
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 48px;
+  padding: 0 18px;
+  background: var(--card-hi);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.primary {
+  background: linear-gradient(#f0a06a, #d9783f);
+  border-color: #f0a06a;
+  color: #24100a;
+}
+
+.danger {
+  color: var(--red);
+}
+
+.primary.danger {
+  background: linear-gradient(#f58a7e, #e25555);
+  border-color: #f58a7e;
+  color: #2a0808;
+}
+
+:focus-visible {
+  outline: 2px solid var(--copper-light);
+  outline-offset: 2px;
+}
+
+.list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.card {
+  width: 100%;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+button.card {
+  display: grid;
+  grid-template-columns: 12px minmax(0, 1fr) auto;
+  gap: 2px 12px;
+  justify-content: stretch;
+  font-weight: 400;
+  text-align: left;
+}
+
+.card .name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.card .second {
+  grid-column: 2 / -1;
+}
+
+.card .state {
+  font-size: 14px;
+  color: var(--muted);
+  text-align: right;
+}
+
+.dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #60667a;
+}
+
+.dot.on {
+  background: var(--green);
+  box-shadow: 0 0 8px var(--green);
+}
+
+.dot.paused,
+.dot.warn {
+  background: var(--amber);
+}
+
+.card .state.on {
+  color: var(--green);
+}
+
+.card .state.warn {
+  color: var(--amber);
+}
+
+.tag {
+  display: inline-block;
+  margin-left: 8px;
+  padding: 1px 8px;
+  background: #3b2620;
+  border: 1px solid #8a4b2c;
+  border-radius: 999px;
+  color: #ffd9c2;
+  font-size: 12px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+/* Main action, always within reach of the thumb. */
+.bar {
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--bg) 30%);
+}
+
+.bar button {
+  width: 100%;
+  min-height: 54px;
+}
+
+.notice {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 14px 16px;
+  background: #2b2417;
+  border: 1px solid #6b5524;
+  border-radius: 14px;
+}
+
+.empty {
+  padding: 40px 16px;
+  text-align: center;
+}
+
+.stack {
+  display: grid;
+  gap: 14px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.row > :first-child {
+  min-width: 0;
+}
+
+.buttons {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.buttons > :only-child,
+.buttons > .wide {
+  grid-column: 1 / -1;
+}
+
+label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 14px;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+  /* 16px: with less, phones zoom in when typing. */
+  font: 16px var(--mono);
+}
+
+input::placeholder {
+  color: #6f7587;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 15px;
+}
+
+dt {
+  color: var(--muted);
+}
+
+dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+.error:empty {
+  display: none;
+}
+
+dialog {
+  width: min(480px, 100vw);
+  max-width: none;
+  max-height: 94dvh;
+  margin: auto auto 0;
+  padding: 20px 16px calc(20px + env(safe-area-inset-bottom));
+  overflow: auto;
+  background: var(--side);
+  border: 1px solid var(--line);
+  border-radius: 20px 20px 0 0;
+  color: var(--text);
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 65%);
+}
+
+.qr {
+  display: block;
+  width: min(100%, 360px);
+  height: auto;
+  margin: 0 auto;
+  border-radius: 12px;
+  image-rendering: pixelated;
+}
+
+pre {
+  margin: 0;
+  padding: 12px;
+  overflow-x: auto;
+  background: #0d0e11;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  font: 13px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+#toast {
+  position: fixed;
+  bottom: calc(90px + env(safe-area-inset-bottom));
+  left: 50%;
+  max-width: 90vw;
+  padding: 10px 16px;
+  transform: translateX(-50%);
+  background: var(--card-hi);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+#toast:empty {
+  display: none;
+}
+
+@media (min-width: 620px) {
+  dialog {
+    margin: auto;
+    padding: 24px;
+    border-radius: 20px;
+  }
+}

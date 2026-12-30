@@ -26,6 +26,9 @@ pub enum Error {
     NoSuchDevice(String),
     #[error("`{0}` matches several devices; use the start of the public key instead")]
     Ambiguous(String),
+    /// Undoing would lose what was written in the file after the last change.
+    #[error("{} was edited after the last change (`{action}`), and undoing would lose that edit too", path.display())]
+    EditedSince { path: PathBuf, action: String },
     /// Anything the user has to fix or decide first.
     #[error("{0}")]
     Refused(String),

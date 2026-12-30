@@ -39,6 +39,7 @@ OxiWG is one Cargo workspace split into three programs:
 | `oxiwg-tray`                             | Tray app with an on-demand iced window                                                                                                     |
 | `oxiwg-server`                           | Managing the devices of a `wg-quick` server: edits its `.conf`, applies changes live, backups                                              |
 | `oxiwg-server-cli`                       | `oxiwg-server` command, on top of `oxiwg-server`; not related to `oxiwg-service`                                                           |
+| `oxiwg-server-panel`                     | Web panel of `oxiwg-server`: a small HTTP server on `127.0.0.1` and its page                                                               |
 
 ### IPC protocol
 
@@ -152,6 +153,18 @@ apart from the three programs above. The library has all the logic so that anoth
 - **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
 - Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
 
+**The web panel** (`crates/server-panel`) runs as root, so it does little: HTTP/1.1 parsed with `httparse`,
+one request per connection, size and time limits, and no files served except the four built in.
+
+- It listens on `127.0.0.1` only. As any local user can reach that, `/api` needs a random key made for
+  each run. The link has it after `#`; the page moves it to `sessionStorage` and sends it as an
+  `Authorization` header, so there is no cookie another site could make use of. Requests whose `Host`
+  isn't local are refused (DNS rebinding).
+- The page is plain HTML, CSS and JavaScript in `assets/`, with no build step and nothing from outside
+  (`Content-Security-Policy`). Text from the server is only added as text, never as HTML.
+- It has no logic of its own: each request calls the same `Admin` functions as the commands. A new
+  device's configuration goes out in that one answer and is not kept.
+
 There is no WireGuard module in many containers; to try it for real there, install `wireguard-tools` and
 `wireguard-go` (`wg-quick` falls back to it) and use network namespaces. `--config-dir` works on a copy
 without touching any interface.
@@ -236,7 +249,7 @@ others:
 | Client       | `v<version>`        | `Cargo.toml` (workspace)      | [CHANGELOG.md](../CHANGELOG.md)                                      | _Release build_       |
 | Server tool  | `server-v<version>` | `crates/server-cli/Cargo.toml` | [crates/server-cli/CHANGELOG.md](../crates/server-cli/CHANGELOG.md) | _Release server tool_ |
 
-To release the server tool, bump the version there and in `crates/server/Cargo.toml`, add its section to
+To release the server tool, bump the version there and in `crates/server` and `crates/server-panel`, add its section to
 the changelog, update the version in [server.md](server.md), and run _Release server tool_ with
 **draft_release** ticked. Only the client is marked as GitHub's _latest_ release: leave that box unticked
 when publishing the others.

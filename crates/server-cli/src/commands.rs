@@ -36,6 +36,8 @@ server:
   setup --endpoint <host[:port]>  public name or address of this server
         --dns <ip,...>|none   --allowed-ips <net,...>   --mtu <n>|auto
         --keepalive <seconds>|off   --save-config off
+  panel [--port <n>]        web panel, only for this SSH session (port 8765):
+                            ssh -t -L 8765:127.0.0.1:8765 <server> sudo oxiwg-server panel
 
 options:
   --conf         with add and rotate, print the configuration as text instead of a QR code
@@ -165,7 +167,10 @@ fn run(args: &Args) -> Result {
         ["undo"] => {
             args.only(&["--dry-run", "--yes", "--force"])?;
             let admin = admin(args)?;
-            let plan = admin.plan_undo(args.flag("--force")).map_err(hint_root)?;
+            let plan = admin.plan_undo(args.flag("--force")).map_err(|e| match e {
+                oxiwg_server::Error::EditedSince { .. } => format!("{e}. Use --force to do it anyway"),
+                e => hint_root(e),
+            })?;
             commit(
                 args,
                 &admin,
@@ -205,6 +210,7 @@ fn run(args: &Args) -> Result {
             Ok(())
         }
         ["setup"] => setup(args),
+        ["panel"] => panel(args),
         [command, ..] => Err(format!(
             "`{command}` isn't used like that; see `oxiwg-server --help`"
         )),
@@ -235,36 +241,10 @@ fn setup(args: &Args) -> Result {
     let admin = admin(args)?;
     let old = admin.settings().map_err(hint_root)?;
     let mut new = old.clone();
-    if let Some(v) = args.option("--endpoint") {
-        new.endpoint = Some(v.parse()?);
-    }
-    if let Some(v) = args.option("--dns") {
-        new.dns = if v == "none" {
-            Vec::new()
-        } else {
-            values(v, "--dns")?
-        };
-    }
-    if let Some(v) = args.option("--allowed-ips") {
-        new.allowed_ips = values(v, "--allowed-ips")?;
-        if new.allowed_ips.is_empty() {
-            return Err("--allowed-ips needs at least one network".into());
+    for option in ["--endpoint", "--dns", "--allowed-ips", "--mtu", "--keepalive"] {
+        if let Some(value) = args.option(option) {
+            new.set(&option[2..], value)?;
         }
-    }
-    if let Some(v) = args.option("--mtu") {
-        let mtu = || v.parse().ok().filter(|m| (576..=9000).contains(m));
-        new.mtu = match v {
-            "auto" => None,
-            _ => Some(mtu().ok_or("--mtu is a number from 576 to 9000, or auto")?),
-        };
-    }
-    if let Some(v) = args.option("--keepalive") {
-        new.keepalive = match v {
-            "off" => 0,
-            _ => v
-                .parse()
-                .map_err(|_| "--keepalive is a number of seconds, or off")?,
-        };
     }
     if let Some(v) = args.option("--save-config") {
         if v != "off" {
@@ -284,6 +264,41 @@ fn setup(args: &Args) -> Result {
 fn show_setup(admin: &Admin, settings: &Settings) -> Result {
     let port = admin.overview().map_err(hint_root)?.listen_port;
     print(&show::settings(settings, port));
+    Ok(())
+}
+
+/// Port of the web panel. Not one that other programs on a server usually take.
+const PANEL_PORT: u16 = 8765;
+
+fn panel(args: &Args) -> Result {
+    args.only(&["--port"])?;
+    let port = match args.option("--port") {
+        Some(p) => p.parse().map_err(|_| "--port is a number from 1 to 65535")?,
+        None => PANEL_PORT,
+    };
+    // Now, and not at the first click, is when to say that something is missing.
+    let admin = admin(args)?;
+    admin.overview().map_err(hint_root)?;
+    let interface = admin.interface().to_owned();
+    let dir = args.option("--config-dir").map(str::to_owned);
+    let open = {
+        let interface = interface.clone();
+        move || match &dir {
+            Some(dir) => Admin::file_only(Path::new(dir), Some(&interface)),
+            None => Admin::system(Some(&interface)),
+        }
+    };
+    let panel = oxiwg_server_panel::Panel::bind(port, open, ssh::client())
+        .map_err(|e| format!("port {port}: {e}. Choose another one with --port"))?;
+    print(&format!(
+        "Panel for {interface}. Open it in the browser of the device you use SSH on:\n\n  {}\n\n\
+         It needs an SSH connection with -L {port}:127.0.0.1:{port}. Only that link opens it.\n\
+         Ctrl+C closes it, and so do {} minutes without use.\n",
+        panel.url(),
+        oxiwg_server_panel::IDLE.as_secs() / 60,
+    ));
+    panel.serve();
+    eprintln!("panel closed");
     Ok(())
 }
 

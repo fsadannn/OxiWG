@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ipnet",
  "oxiwg-config",
@@ -3300,11 +3300,24 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "oxiwg-server",
+ "oxiwg-server-panel",
  "qrcodegen",
  "rustix 1.1.6",
+]
+
+[[package]]
+name = "oxiwg-server-panel"
+version = "0.2.0"
+dependencies = [
+ "httparse",
+ "oxiwg-config",
+ "oxiwg-server",
+ "qrcodegen",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

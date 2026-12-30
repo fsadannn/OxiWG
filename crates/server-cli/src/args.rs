@@ -11,6 +11,7 @@ const WITH_VALUE: &[&str] = &[
     "--mtu",
     "--keepalive",
     "--save-config",
+    "--port",
 ];
 const FLAGS: &[&str] = &[
     "--conf",

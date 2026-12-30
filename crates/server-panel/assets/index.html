@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#17181d" />
+    <title>OxiWG server</title>
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/style.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <img src="/icon.svg" alt="" width="40" height="40" />
+      <div class="title">
+        <h1>OxiWG server</h1>
+        <p id="summary" class="muted">Loading…</p>
+      </div>
+    </header>
+    <nav id="tabs" hidden>
+      <button type="button" data-tab="devices">Devices</button>
+      <button type="button" data-tab="backups">Backups</button>
+      <button type="button" data-tab="settings">Settings</button>
+    </nav>
+    <div id="notices" role="status"></div>
+    <main id="main"></main>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status"></div>
+    <noscript>This page needs JavaScript.</noscript>
+  </body>
+</html>

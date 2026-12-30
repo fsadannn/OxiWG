@@ -17,7 +17,7 @@ It has its own versions, apart from the OxiWG client: on the
 for ARM, [build it](DEVELOPMENT.md#server-tool-cargo-xtask-dist-server)):
 
 ```sh
-curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.1.0/oxiwg-server-linux-x64.tar.gz
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.2.0/oxiwg-server-linux-x64.tar.gz
 tar -xzf oxiwg-server-linux-x64.tar.gz
 sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 ```
@@ -48,6 +48,32 @@ port. Alone, `setup` shows what new devices get, and these options change it:
 
 If you want to practice first, copy the `.conf` to another folder and add `--config-dir <folder>` to any
 command: it never touches the running VPN. `--dry-run` shows what a command would do.
+
+## Web panel
+
+The same as the commands, from a browser. It is not a service: it runs while you use it, and it can only be
+reached through your SSH connection, so nothing is open to the Internet or to the other devices of the VPN.
+
+```sh
+ssh -t -L 8765:127.0.0.1:8765 your-server sudo oxiwg-server panel
+```
+
+It prints a link; open it in the browser of the same computer or phone. The link has a key that is new each
+time and without which nobody gets in, not even another user of the server. Close it with Ctrl+C or by
+ending the SSH session; it also closes after 30 minutes without use.
+
+**From a phone:** on Android, that command works in Termux (`pkg install openssh`). In an SSH app with
+port forwarding, forward local port 8765 to `127.0.0.1:8765`, connect and run `sudo oxiwg-server panel`. The
+app has to stay open in the background.
+
+<p>
+  <img src="images/server-devices.png" alt="Devices in the web panel" width="260">
+  <img src="images/server-qr.png" alt="A new device's QR code" width="260">
+  <img src="images/server-backups.png" alt="Backups" width="260">
+</p>
+
+If port 8765 is taken, use another one with `--port`, also in `-L`. If you are connected to the server
+through the VPN, the panel marks your device and warns you before cutting it.
 
 ## Devices
 
