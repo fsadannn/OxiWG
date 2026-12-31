@@ -621,6 +621,9 @@ it carries. The crate is still called `boringtun`, so the code imports it as bef
 in the workspace `Cargo.toml`; to upgrade, release a new tag in the fork, change the tag there and run
 `cargo update -p boringtun`. `deny.toml` allows that git source and no other.
 
+**Identifiers.** Handshakes and sessions have random identifiers, so they don't say which peer they belong
+to. All the peers of an engine share an `IndexTable`, which does.
+
 **X25519 backend.** curve25519-dalek (X25519 in boringtun and in the key editor) is built with its
 `fiat` backend: field arithmetic generated and formally verified by
 [fiat-crypto](https://github.com/mit-plv/fiat-crypto). It costs about 12% per X25519 operation (≈48 µs

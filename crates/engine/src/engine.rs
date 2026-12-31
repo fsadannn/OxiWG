@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use boringtun::noise::errors::WireGuardError;
 use boringtun::noise::handshake::parse_handshake_anon;
 use boringtun::noise::rate_limiter::RateLimiter;
-use boringtun::noise::{Packet, Tunn, TunnResult};
+use boringtun::noise::{IndexTable, Packet, Tunn, TunnResult};
 use boringtun::x25519::{PublicKey, StaticSecret};
 use oxiwg_config::{Key, TunnelConfig};
 use oxiwg_platform::{Device, PacketBatch, PeerStats, PlatformError, Result, TunnelStats};
@@ -94,6 +94,8 @@ struct Shared {
     public: PublicKey,
     /// Shared by all the peers; checks handshake messages before anything else looks at them.
     limiter: Arc<RateLimiter>,
+    /// Which peer each handshake and session belongs to: their identifiers are random.
+    indexes: Arc<IndexTable>,
     buf_len: usize,
     stop: AtomicBool,
     /// When the engine started; `last_activity` counts milliseconds from it.
@@ -141,6 +143,7 @@ impl UserspaceEngine {
         let private = StaticSecret::from(*config.interface.private_key.as_bytes());
         let public = PublicKey::from(&private);
         let limiter = Arc::new(RateLimiter::new(&public, HANDSHAKE_RATE_LIMIT));
+        let indexes = Arc::new(IndexTable::new());
 
         // Pad outgoing packets to a multiple of 16 bytes (WireGuard whitepaper 5.4.6), never
         // past the interface MTU, so their exact length doesn't show on the wire. The device
@@ -163,7 +166,8 @@ impl UserspaceEngine {
                 p.persistent_keepalive,
                 index,
                 Some(limiter.clone()),
-            );
+            )
+            .with_index_table(indexes.clone());
             tunn.set_mtu((mtu > 0).then_some(mtu));
             peers.push(Mutex::new(Peer {
                 public_key: p.public_key,
@@ -209,6 +213,7 @@ impl UserspaceEngine {
             private,
             public,
             limiter,
+            indexes,
             buf_len,
             stop: AtomicBool::new(false),
             epoch: Instant::now(),
@@ -398,6 +403,12 @@ impl Shared {
         }
     }
 
+    /// The peer a `receiver_idx` belongs to.
+    fn peer_with_index(&self, index: u32) -> Option<usize> {
+        let i = usize::try_from(self.indexes.peer(index)?).ok()?;
+        (i < self.peers.len()).then_some(i)
+    }
+
     /// Finds the peer of an incoming datagram.
     fn peer_for(&self, packet: &Packet<'_>) -> Option<usize> {
         let idx = match packet {
@@ -412,8 +423,7 @@ impl Shared {
             Packet::PacketCookieReply(p) => p.receiver_idx,
             Packet::PacketData(p) => p.receiver_idx,
         };
-        let i = (idx >> 8) as usize;
-        (i < self.peers.len()).then_some(i)
+        self.peer_with_index(idx)
     }
 }
 
@@ -877,10 +887,10 @@ impl Writer<'_> {
             return false;
         }
         let index = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
-        let i = (index >> 8) as usize;
-        let Some(peer) = self.s.peers.get(i) else {
+        let Some(i) = self.s.peer_with_index(index) else {
             return false;
         };
+        let peer = &self.s.peers[i];
         if lock(peer).tunn.receiving_session(index).is_none() {
             return false;
         }
