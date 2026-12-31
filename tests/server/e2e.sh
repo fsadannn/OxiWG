@@ -36,15 +36,15 @@ within() {
     sleep 0.2
   done
 }
-server() { "$program" "$@"; }
+server() { "$program" -i wg0 "$@"; }
 in_dev() { ip netns exec "$@"; }
 # connect <device> <configuration>: replaces the one it had. Each has its own interface name because
 # wireguard-go has one socket per name, whatever the namespace.
 connect() {
   disconnect "$1"
-  mkdir -p "$work/$1"
-  cp "$work/$2" "$work/$1/wg-$1.conf"
-  if ! in_dev "$1" wg-quick up "$work/$1/wg-$1.conf" > "$work/up" 2>&1; then
+  # Ubuntu's AppArmor profile only lets wg-quick read from here.
+  cp "$work/$2" "/etc/wireguard/wg-$1.conf"
+  if ! in_dev "$1" wg-quick up "wg-$1" > "$work/up" 2>&1; then
     bad "the VPN of $1 starts"
     cat "$work/up"
   fi
