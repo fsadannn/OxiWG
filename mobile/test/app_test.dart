@@ -71,6 +71,9 @@ class _Phone {
   Map<String, Object?> status = _status('disconnected');
   List<String> tunnels = ['home', 'office'];
   String? selected = 'home';
+
+  /// Its `.conf` can't be read.
+  String? broken;
   bool vpnDenied = false;
   bool cameraDenied = false;
 
@@ -80,7 +83,12 @@ class _Phone {
         return {'tunnel': selected, ...status};
       case 'tunnels':
         return [
-          for (final name in tunnels) {'name': name, 'profile': _profile(), 'lastConnected': null},
+          for (final name in tunnels)
+            {
+              'name': name,
+              'profile': name == broken ? null : _profile(),
+              'problem': name == broken ? 'line 4: bad DNS' : null,
+            },
         ];
       case 'describe':
         if (!(call.arguments as String).contains('[Interface]')) {
@@ -273,6 +281,17 @@ void main() {
     expect(find.text('You already have a tunnel with this name'), findsOneWidget);
     await phone.tap('Save tunnel');
     expect(phone.calls, isNot(contains('save')));
+  });
+
+  testWidgets('a tunnel that can not be read does not hide the others', (tester) async {
+    final phone = _Phone(tester)..broken = 'home';
+    await phone.open();
+    await phone.tap('home');
+    expect(find.text("Can't be read"), findsOneWidget);
+    expect(find.text('All traffic'), findsOneWidget);
+    await tester.tap(find.byTooltip('Details of home'));
+    await phone.settle();
+    expect(find.textContaining('line 4: bad DNS'), findsOneWidget);
   });
 
   testWidgets('removes a tunnel after asking', (tester) async {

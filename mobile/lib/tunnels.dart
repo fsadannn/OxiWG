@@ -62,8 +62,11 @@ class TunnelsPage extends StatelessWidget {
                   spacing: 3,
                   children: [
                     Text(tunnel.name, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
-                    Text(tunnel.profile.server, style: Ox.mono.copyWith(fontSize: 13, color: small)),
-                    Text(tunnel.profile.traffic, style: TextStyle(fontSize: 13, color: small)),
+                    if (tunnel.profile case final profile?) ...[
+                      Text(profile.server, style: Ox.mono.copyWith(fontSize: 13, color: small)),
+                      Text(profile.traffic, style: TextStyle(fontSize: 13, color: small)),
+                    ] else
+                      const Text("Can't be read", style: TextStyle(fontSize: 13, color: Ox.red)),
                   ],
                 ),
               ),
@@ -149,13 +152,21 @@ class _TunnelPageState extends State<TunnelPage> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _model,
     builder: (context, _) {
-      final profile = _model.tunnels.where((t) => t.name == _name).firstOrNull?.profile;
+      final tunnel = _model.tunnels.where((t) => t.name == _name).firstOrNull;
       return Screen(
         bar: TitleBar(
           _name,
           action: SquareButton(Glyph.edit, label: 'Rename', onPressed: _rename),
         ),
-        content: (_) => profile == null ? const SizedBox() : _facts(profile),
+        content: (_) => switch (tunnel) {
+          null => const SizedBox(),
+          Tunnel(:final profile?) => _facts(profile),
+          Tunnel(:final problem) => Note(
+            "This tunnel can't be read",
+            '${problem ?? 'Unknown problem'}. Remove it and add it again from its QR code or .conf file.',
+            color: Ox.red,
+          ),
+        },
         buttons: [
           WideButton('Remove tunnel', glyph: Glyph.trash, look: ButtonLook.danger, onPressed: _remove),
         ],

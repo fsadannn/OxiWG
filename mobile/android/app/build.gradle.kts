@@ -39,7 +39,13 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        ndk { abiFilters += targets.map { it.abi } }
+    }
+
+    packaging {
+        // Libraries bring theirs for every architecture, and with one of those the app would
+        // install on phones the engine isn't built for. Flutter overrides `abiFilters`.
+        val built = targets.map { it.abi }
+        jniLibs.excludes += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64").minus(built).map { "lib/$it/**" }
     }
 
     signingConfigs {

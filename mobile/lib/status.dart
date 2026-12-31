@@ -84,19 +84,26 @@ class Move {
 
 /// A saved tunnel. Its private keys stay on the Android side.
 class Tunnel {
-  Tunnel(this.name, this.profile, {this.lastConnected});
+  Tunnel(this.name, this.profile, {this.problem, this.lastConnected});
 
   factory Tunnel.fromMap(Map<Object?, Object?> m) {
     final last = m['lastConnected'] as int?;
     return Tunnel(
       m['name'] as String,
-      Profile.parse(m['profile'] as String),
+      switch (m['profile']) {
+        final String profile => Profile.parse(profile),
+        _ => null,
+      },
+      problem: m['problem'] as String?,
       lastConnected: last == null ? null : DateTime.fromMillisecondsSinceEpoch(last),
     );
   }
 
   final String name;
-  final Profile profile;
+
+  /// `null` if its `.conf` can't be read; [problem] says why.
+  final Profile? profile;
+  final String? problem;
   final DateTime? lastConnected;
 }
 

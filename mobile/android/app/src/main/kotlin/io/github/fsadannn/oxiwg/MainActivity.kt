@@ -151,9 +151,12 @@ class MainActivity : FlutterActivity() {
 
     private fun tunnels(): List<Map<String, Any?>> =
         store.names.map {
+            // A newer version can be stricter than the one that saved it. The others still work.
+            val profile = runCatching { Engine.describe(store.load(it)) }
             mapOf(
                 "name" to it,
-                "profile" to Engine.describe(store.load(it)),
+                "profile" to profile.getOrNull(),
+                "problem" to profile.exceptionOrNull()?.run { message ?: toString() },
                 "lastConnected" to store.lastConnected(it),
             )
         }

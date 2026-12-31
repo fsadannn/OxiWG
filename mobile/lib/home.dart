@@ -130,8 +130,8 @@ class _HomePageState extends State<HomePage> {
                     tunnel?.name ?? _model.status.tunnel ?? 'Choose a tunnel',
                     style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
                   ),
-                  if (tunnel != null)
-                    Text(tunnel.profile.server, style: Ox.mono.copyWith(fontSize: 13, color: Ox.muted)),
+                  if (tunnel?.profile case final profile?)
+                    Text(profile.server, style: Ox.mono.copyWith(fontSize: 13, color: Ox.muted)),
                 ],
               ),
             ),
@@ -204,7 +204,7 @@ class _HomePageState extends State<HomePage> {
           buttons: [disconnect],
         );
       case 'no_answer':
-        final port = _model.current?.profile.server.split(':').last;
+        final port = _model.current?.profile?.server.split(':').last;
         return _View(
           ShieldState.failing,
           'Server not answering',
