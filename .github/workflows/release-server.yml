@@ -1,6 +1,7 @@
 # Builds oxiwg-server, the command for WireGuard servers, apart from the client.
 # Manual only: Actions tab → "Release server tool" → Run workflow.
 # Locally, `cargo xtask dist-server --target <triple>` builds the same folder.
+# The program is then used on a real server (tests/server/e2e.sh); if that fails, no release.
 # The program shows up under the run's "Artifacts". With "draft_release" ticked, it also creates
 # a DRAFT GitHub Release `server-v<version>`, with the version in crates/server-cli/Cargo.toml and
 # that version's notes from crates/server-cli/CHANGELOG.md. When publishing it, leave "Set as the
@@ -78,9 +79,35 @@ jobs:
           path: ${{ env.PKG_DIR }}.tar.gz
           retention-days: 30
 
+  # On a server with the kernel's WireGuard and systemd: the runner itself.
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash # with pipefail, so that `tee` doesn't hide a failure
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          merge-multiple: true
+      - name: Use it on this server
+        run: |
+          tar -xzf oxiwg-server-linux-x64.tar.gz
+          sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
+          sudo apt-get update -q
+          sudo apt-get install -qy wireguard-tools
+          sudo modprobe wireguard
+          sudo tests/server/e2e.sh /usr/local/bin/oxiwg-server 2>&1 | tee result.txt
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
   release:
     if: inputs.draft_release
-    needs: [version, build]
+    needs: [version, build, test]
     runs-on: ubuntu-latest
     permissions:
       contents: write

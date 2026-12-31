@@ -175,6 +175,10 @@ There is no WireGuard module in many containers; to try it for real there, insta
 `wireguard-go` (`wg-quick` falls back to it) and use network namespaces. `--config-dir` works on a copy
 without touching any interface.
 
+_Release server tool_ also uses the program it builds on a GitHub runner, which has the kernel's WireGuard
+and systemd: [tests/server/e2e.sh](../tests/server/e2e.sh). It can run on any branch without making a
+release. The script changes the machine's network and `/etc/wireguard`: run it only on a throwaway one.
+
 ### The window
 
 The tray window uses [iced](https://iced.rs). It renders with wgpu by default; the status card is a WGSL
@@ -446,7 +450,7 @@ version in a comment next to it; update both together.
 | ----------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CI                            | [ci.yml](../.github/workflows/ci.yml)           | fmt, clippy and tests on Windows, macOS and Linux                                                                                                                                                                                                                                                         |
 | Release build                 | [release.yml](../.github/workflows/release.yml) | `cargo xtask dist` (or `dist-log` with **usage_log** ticked) for Windows (default) or all platforms, plus the Windows setup program (`--installer`); the packages are run artifacts for 30 days. With **release_tag** (`v` + the `Cargo.toml` version, e.g. `v0.1.0`) it also creates a _draft_ GitHub Release with one zip per platform and the setup program; review it and publish it from the Releases page |
-| Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 Linux; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
+| Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 Linux, and tries it on a real server; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
 | Windows test                  | [windows-test.yml](../.github/workflows/windows-test.yml) | Installs OxiWG on Windows runners and tries it for real: see [below](#windows-test) |
 | Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
 | Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |
