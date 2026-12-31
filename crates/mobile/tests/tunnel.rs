@@ -134,6 +134,21 @@ fn connects_and_survives_a_network_change() {
     assert!(before.handshake_age.is_some_and(|s| s < 5));
     assert!(before.tx_bytes > 0 && before.rx_bytes > 0);
 
+    // A thread of the app that outlives the engine, with some CPU time of its own.
+    #[cfg(target_os = "linux")]
+    let app_cpu = {
+        std::thread::Builder::new()
+            .name("oxiwg-app".into())
+            .spawn(|| {
+                let start = std::time::Instant::now();
+                while start.elapsed() < Duration::from_millis(300) {}
+                std::thread::sleep(Duration::from_secs(60));
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        tunnel.status().cpu["app"]
+    };
+
     // boringtun rounds handshake timestamps to 2^24 ns, and the server refuses a repeated one.
     std::thread::sleep(Duration::from_millis(50));
     tunnel.network_changed();
@@ -150,6 +165,11 @@ fn connects_and_survives_a_network_change() {
     assert!(after.tx_bytes > before.tx_bytes, "the counters go on");
     #[cfg(any(target_os = "linux", target_os = "android"))]
     assert!(after.cpu.contains_key("udp"));
+    #[cfg(target_os = "linux")]
+    {
+        assert!(app_cpu > 0);
+        assert!(after.cpu["app"] < app_cpu * 2, "counted once after a rebuild");
+    }
     assert_eq!(
         host.protected.load(Ordering::Relaxed),
         2,
