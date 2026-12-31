@@ -1,0 +1,277 @@
+---
+import { Image } from "astro:assets";
+import icon from "../../../assets/icons/oxiwg.svg?url";
+import screenshot from "../../../docs/images/window-connected.png";
+import { fetchReleases, PRODUCTS, renderReleases, REPO } from "../releases.ts";
+
+// A failure here fails the build, so the published page is never replaced by an empty one.
+const releases = await fetchReleases(process.env.GITHUB_TOKEN);
+const description = "Downloads for OxiWG: the WireGuard desktop client, the server tool and the Android app.";
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="theme-color" content="#111216" />
+    <meta name="description" content={description} />
+    <title>OxiWG downloads</title>
+    <link rel="icon" type="image/svg+xml" href={icon} />
+  </head>
+  <body>
+    <header>
+      <img src={icon} alt="" width="72" height="72" />
+      <div>
+        <h1>OxiWG</h1>
+        <p>WireGuard for your computer, your server and your phone. Written in Rust.</p>
+      </div>
+    </header>
+
+    <main>
+      {
+        PRODUCTS.map((product) => (
+          <section id={product.id}>
+            <div class="info">
+              <h2>{product.name}</h2>
+              <p class="platform">{product.platform}</p>
+              <p>{product.about}</p>
+              {product.guide && <a href={product.guide.url}>{product.guide.text}</a>}
+            </div>
+            <div class="releases" data-product={product.id} set:html={renderReleases(product, releases)} />
+          </section>
+        ))
+      }
+      <Image
+        src={screenshot}
+        alt="The desktop client with a connected tunnel"
+        widths={[480, 960, 1180]}
+        sizes="(max-width: 960px) 100vw, 920px"
+      />
+    </main>
+
+    <footer>
+      <a href={REPO}>Source code</a>
+      <a href={`${REPO}/releases`}>All releases</a>
+      <a href={`${REPO}/issues`}>Report a problem</a>
+      <p>
+        OxiWG is a personal, experimental project, not affiliated with the WireGuard project. WireGuard is
+        a registered trademark of Jason A. Donenfeld.
+      </p>
+    </footer>
+
+    <script>
+      import { fetchReleases, PRODUCTS, renderReleases } from "../releases.ts";
+
+      // The page already has the releases from when it was built. If GitHub can't be reached or
+      // limits the requests, those stay.
+      try {
+        const releases = await fetchReleases();
+        for (const product of PRODUCTS) {
+          const element = document.querySelector<HTMLElement>(`[data-product="${product.id}"]`)!;
+          const fresh = document.createElement("div");
+          fresh.innerHTML = renderReleases(product, releases);
+          if (fresh.innerHTML !== element.innerHTML) element.innerHTML = fresh.innerHTML;
+        }
+      } catch (error) {
+        console.warn("Showing the releases from when the page was built:", error);
+      }
+    </script>
+
+    <style is:global>
+      /* The desktop client's colours (crates/tray/src/ui/theme.rs). */
+      :root {
+        --bg: #111216;
+        --card: #1c1e24;
+        --card-hi: #23262e;
+        --line: #2a2d36;
+        --text: #eceef3;
+        --muted: #9096a6;
+        --copper: #d9783f;
+        --copper-light: #f0a06a;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        max-width: 960px;
+        margin: 0 auto;
+        padding: 40px 20px;
+        background: var(--bg);
+        color: var(--text);
+        font: 16px/1.5 system-ui, sans-serif;
+      }
+      a {
+        color: var(--copper-light);
+        text-underline-offset: 3px;
+      }
+      :focus-visible {
+        outline: 2px solid var(--copper-light);
+        outline-offset: 2px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        margin-bottom: 32px;
+      }
+      header img {
+        flex: none;
+      }
+      h1,
+      h2,
+      p,
+      ul,
+      dl {
+        margin: 0;
+        padding: 0;
+      }
+      h1 {
+        font-size: 32px;
+        line-height: 1.2;
+      }
+      h2 {
+        font-size: 21px;
+      }
+      ul {
+        list-style: none;
+      }
+      header p,
+      .platform,
+      time,
+      footer {
+        color: var(--muted);
+      }
+      main {
+        display: grid;
+        gap: 16px;
+      }
+      section {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px 32px;
+        padding: 24px;
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 14px;
+      }
+      .platform {
+        font-size: 14px;
+        margin-bottom: 8px;
+      }
+      .info > a {
+        display: inline-block;
+        margin-top: 8px;
+      }
+      .releases {
+        display: grid;
+        gap: 12px;
+        align-content: start;
+        min-width: 0;
+      }
+      .version {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 12px;
+      }
+      .version strong {
+        font-size: 21px;
+      }
+      .version a {
+        margin-left: auto;
+      }
+      .badge {
+        padding: 1px 8px;
+        border: 1px solid var(--line);
+        border-radius: 99px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .downloads {
+        display: grid;
+        gap: 8px;
+      }
+      .download {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+        min-height: 48px;
+        padding: 8px 16px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: var(--card-hi);
+        color: var(--text);
+        text-decoration: none;
+      }
+      .download:hover {
+        border-color: var(--copper);
+      }
+      .download small {
+        flex: none;
+      }
+      .download.main {
+        background: linear-gradient(var(--copper-light), var(--copper));
+        border-color: transparent;
+        color: #24100a;
+        font-weight: 700;
+      }
+      .download.main:hover {
+        filter: brightness(1.08);
+      }
+      summary {
+        padding: 4px 0;
+        color: var(--muted);
+        cursor: pointer;
+      }
+      .older li {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        padding: 6px 0;
+      }
+      .older time {
+        margin-left: auto;
+      }
+      .sums {
+        font-size: 13px;
+      }
+      .sums dd {
+        margin: 0 0 8px;
+        color: var(--muted);
+        font-family: ui-monospace, monospace;
+        overflow-wrap: anywhere;
+      }
+      .none {
+        color: var(--muted);
+      }
+      main > img {
+        width: 100%;
+        height: auto;
+        border: 1px solid var(--line);
+        border-radius: 14px;
+      }
+      footer {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px 24px;
+        margin-top: 32px;
+        font-size: 14px;
+      }
+      footer p {
+        flex-basis: 100%;
+      }
+      @media (max-width: 700px) {
+        body {
+          padding: 24px 16px;
+        }
+        section {
+          grid-template-columns: 1fr;
+          padding: 20px;
+        }
+      }
+    </style>
+  </body>
+</html>
