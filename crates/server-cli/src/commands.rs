@@ -38,13 +38,15 @@ backups (one is taken before every change):
   delete-backup <name>
 
 server:
-  watch [--once]            switch devices that connect with new keys and pause the ones that
-                            expire; if the server has systemd, it runs on its own when needed
+  watch [--once]            switch devices that connect with new keys, pause the ones that expire
+                            and keep them isolated; with systemd, it runs on its own when needed
+  isolate                   put the isolation rules back in the firewall, if `setup` asks for them
   setup                     show what new devices get
   setup --endpoint <host[:port]>  public name or address of this server
         --dns <ip,...>|none   --allowed-ips <net,...>   --mtu <n>|auto
         --keepalive <seconds>|off   --save-config off
         --warn-unused <days>|off   --warn-keys <days>|off   when `list` warns about a device
+        --isolate people|devices|off  each person's devices, or each device, can't reach the others
   panel [--port <n>]        web panel, only for this SSH session (port 8765):
                             ssh -t -L 8765:127.0.0.1:8765 <server> sudo oxiwg-server panel
 
@@ -270,6 +272,10 @@ fn run(args: &Args) -> Result {
             eprintln!("deleted backup {name}");
             Ok(())
         }
+        ["isolate"] => {
+            args.only(&[])?;
+            admin(args)?.keep_isolated().map_err(hint_root)
+        }
         ["watch"] => {
             args.only(&["--once"])?;
             watch(&admin(args)?, args.flag("--once"))
@@ -293,6 +299,8 @@ fn warn_unattended(args: &Args, admin: &Admin) -> Result {
 
 /// How often to look if a device has connected with its new keys. Until then it has no Internet.
 const LOOK_EVERY: Duration = Duration::from_secs(2);
+/// Something may empty the firewall, like reloading its service.
+const KEEP_ISOLATED_EVERY: Duration = Duration::from_secs(15);
 const AFTER_ERROR: Duration = Duration::from_secs(10);
 
 fn watch(admin: &Admin, once: bool) -> Result {
@@ -303,8 +311,16 @@ fn watch(admin: &Admin, once: bool) -> Result {
         }
         admin.nothing_due()
     };
-    let mut remembered = None;
+    let (mut remembered, mut isolated) = (None, None);
     loop {
+        if isolated.is_none_or(|t: Instant| t.elapsed() > KEEP_ISOLATED_EVERY) {
+            match admin.keep_isolated() {
+                Err(e) if once => return Err(hint_root(e)),
+                Err(e) => eprintln!("isolation: {e}; trying again"),
+                Ok(()) => {}
+            }
+            isolated = Some(Instant::now());
+        }
         // While it runs anyway: every hour, what `list` would write down.
         if remembered.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(3_600)) {
             let _ = admin.remember();
@@ -342,6 +358,7 @@ fn setup(args: &Args) -> Result {
         "--keepalive",
         "--warn-unused",
         "--warn-keys",
+        "--isolate",
         "--save-config",
         "--dry-run",
         "--yes",
@@ -357,6 +374,7 @@ fn setup(args: &Args) -> Result {
         "--keepalive",
         "--warn-unused",
         "--warn-keys",
+        "--isolate",
     ] {
         if let Some(value) = args.option(option) {
             new.set(&option[2..], value)?;

@@ -18,6 +18,8 @@ struct Fake {
     /// Number of steps that work before one fails, once.
     fail_after: RefCell<Option<usize>>,
     watching: Cell<bool>,
+    rules: RefCell<Option<String>>,
+    no_firewall: Cell<bool>,
 }
 
 impl Live for Rc<Fake> {
@@ -66,6 +68,18 @@ impl Live for Rc<Fake> {
 
     fn is_watching(&self, _: &str) -> bool {
         self.watching.get()
+    }
+
+    fn has_rules(&self, _: &str, mark: &str) -> bool {
+        self.rules.borrow().as_ref().is_some_and(|r| r.contains(mark))
+    }
+
+    fn set_rules(&self, _: &str, rules: Option<&str>) -> Result<()> {
+        if self.no_firewall.get() {
+            return Err(Error::refused("`nft` is not installed"));
+        }
+        *self.rules.borrow_mut() = rules.map(str::to_owned);
+        Ok(())
     }
 
     fn watch(&self, _: &str, on: bool) -> Result<()> {
@@ -683,4 +697,42 @@ fn warns_about_unused_devices_and_old_keys() {
     // It is only for warnings: broken, it starts over.
     fs::write(&path, "{").unwrap();
     assert_eq!(ana().unused, None);
+}
+
+#[test]
+fn isolation_follows_the_devices() {
+    let s = Server::new();
+    let set = |value: &str| {
+        let mut settings = s.admin.settings().unwrap();
+        settings.set("isolate", value).unwrap();
+        s.admin.save_settings(&settings)
+    };
+    let rules = || s.fake.rules.borrow().clone();
+    s.make(s.admin.plan_edit("Ana", details("Ana", "never")));
+    assert_eq!(rules(), None, "off unless asked for");
+
+    // Without a firewall, it isn't on either.
+    s.fake.no_firewall.set(true);
+    assert!(set("people").is_err());
+    assert_eq!(s.admin.settings().unwrap().isolate, Isolation::Off);
+    s.fake.no_firewall.set(false);
+
+    set("people").unwrap();
+    assert!(rules().unwrap().contains("ip saddr { 10.8.0.2/32 }"));
+    assert!(s.fake.watching.get() && !s.admin.nothing_due().unwrap());
+    s.make(s.admin.plan_add("ana tv", &[], details("ana", "never")));
+    assert!(rules().unwrap().contains("ip saddr { 10.8.0.2/32, 10.8.0.4/32 }"));
+    assert!(!s.admin.overview().unwrap().isolation_missing);
+
+    // Someone empties the firewall.
+    *s.fake.rules.borrow_mut() = None;
+    assert!(s.admin.overview().unwrap().isolation_missing);
+    s.admin.keep_isolated().unwrap();
+    assert!(!s.admin.overview().unwrap().isolation_missing);
+
+    set("devices").unwrap();
+    assert!(!rules().unwrap().contains("saddr"));
+    set("off").unwrap();
+    assert_eq!(rules(), None);
+    assert!(s.admin.nothing_due().unwrap() && !s.fake.watching.get());
 }

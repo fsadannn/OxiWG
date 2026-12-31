@@ -21,6 +21,30 @@ pub struct Settings {
     pub warn_unused: u16,
     /// Age in days at which a device's keys get a warning; 0 turns it off.
     pub warn_keys: u16,
+    pub isolate: Isolation,
+}
+
+/// Which devices can reach each other through the server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Isolation {
+    /// All of them, unless the server has other rules.
+    #[default]
+    Off,
+    /// The ones of the same person.
+    People,
+    /// None.
+    Devices,
+}
+
+impl fmt::Display for Isolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Isolation::Off => "off",
+            Isolation::People => "people",
+            Isolation::Devices => "devices",
+        })
+    }
 }
 
 impl Default for Settings {
@@ -34,13 +58,14 @@ impl Default for Settings {
             keepalive: 25,
             warn_unused: 60,
             warn_keys: 365,
+            isolate: Isolation::Off,
         }
     }
 }
 
 impl Settings {
     /// Changes a setting from text, as people write it: `endpoint`, `dns`, `allowed-ips`, `mtu`,
-    /// `keepalive`, `warn-unused` or `warn-keys`.
+    /// `keepalive`, `warn-unused`, `warn-keys` or `isolate`.
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         let value = value.trim();
         match name {
@@ -66,6 +91,14 @@ impl Settings {
             }
             "warn-unused" => self.warn_unused = days(name, value)?,
             "warn-keys" => self.warn_keys = days(name, value)?,
+            "isolate" => {
+                self.isolate = match value {
+                    "off" => Isolation::Off,
+                    "people" => Isolation::People,
+                    "devices" => Isolation::Devices,
+                    _ => return Err("isolate is people, devices or off".into()),
+                }
+            }
             _ => return Err(format!("there is no setting `{name}`")),
         }
         Ok(())

@@ -15,6 +15,7 @@ mod addresses;
 mod admin;
 mod document;
 mod error;
+mod firewall;
 mod history;
 mod live;
 mod settings;
@@ -25,5 +26,5 @@ pub use admin::{Admin, Applied, ClientConfig, Details, Device, Overview, Plan, S
 pub use document::redact;
 pub use error::{Error, Result};
 pub use live::{Live, LivePeer, PeerSpec, Step, WgTools};
-pub use settings::{EndpointHost, Settings};
+pub use settings::{EndpointHost, Isolation, Settings};
 pub use store::{Backup, utc_date, utc_time};

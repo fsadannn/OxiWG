@@ -2,11 +2,11 @@
 
 use std::time::{Duration, SystemTime};
 
-use oxiwg_server::{Backup, Device, Overview, Settings, Status, utc_time};
+use oxiwg_server::{Backup, Device, Isolation, Overview, Settings, Status, utc_time};
 
 /// There is no systemd, or its service was turned off.
-pub const UNATTENDED: &str = "Nothing is running to switch devices to their new keys and to pause the ones that \
-     expire: leave `oxiwg-server watch` running.";
+pub const UNATTENDED: &str = "Nothing is running to switch devices to their new keys, pause the ones that \
+     expire and keep them isolated: leave `oxiwg-server watch` running.";
 
 pub fn list<T: ToString>(items: &[T]) -> String {
     items
@@ -136,6 +136,10 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
         out.push('\n');
     }
     let count = |f: &dyn Fn(&&Device) -> bool| o.devices.iter().filter(f).count();
+    if o.isolation_missing {
+        out += "\nThe devices are NOT isolated: the firewall doesn't have the rules. `oxiwg-server isolate` puts \
+                them back or says why it can't.\n";
+    }
     if o.unattended {
         out += &format!("\n{UNATTENDED}\n");
     }
@@ -173,7 +177,8 @@ pub fn settings(s: &Settings, listen_port: Option<u16>) -> String {
     let days = |n: u16| if n == 0 { "off".into() } else { format!("{n} days") };
     format!(
         "New devices get:\n  endpoint     {endpoint}\n  dns          {}\n  allowed-ips  {}\n  mtu          {}\n  \
-         keepalive    {}\nWarnings:\n  warn-unused  {}\n  warn-keys    {}\n",
+         keepalive    {}\nWarnings:\n  warn-unused  {}\n  warn-keys    {}\nBetween devices:\n  \
+         isolate      {}\n",
         none(list(&s.dns)),
         list(&s.allowed_ips),
         s.mtu.map_or("auto".into(), |m| m.to_string()),
@@ -184,6 +189,11 @@ pub fn settings(s: &Settings, listen_port: Option<u16>) -> String {
         },
         days(s.warn_unused),
         days(s.warn_keys),
+        match s.isolate {
+            Isolation::Off => "off: they can reach each other",
+            Isolation::People => "people: only the ones of the same person reach each other",
+            Isolation::Devices => "devices: they can't reach each other",
+        },
     )
 }
 
