@@ -40,6 +40,18 @@ pub struct Plan {
     before: String,
     after: String,
     undo: bool,
+    /// It wasn't asked for: it was due.
+    automatic: bool,
+}
+
+/// What a device has besides its keys and addresses. `None` leaves it as it is.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Details<'a> {
+    pub name: Option<&'a str>,
+    /// Whose it is; empty or `none` for nobody.
+    pub person: Option<&'a str>,
+    /// The last day it can connect, in UTC: `YYYY-MM-DD`, days from today like `30d`, or `never`.
+    pub expires: Option<&'a str>,
 }
 
 /// Configuration for a device, with its private key.
@@ -73,10 +85,17 @@ pub enum Status {
 #[derive(Debug, Clone)]
 pub struct Device {
     pub name: Option<String>,
+    /// Whose it is.
+    pub person: Option<String>,
+    /// Last day it can connect, `YYYY-MM-DD` in UTC. Then it is paused.
+    pub expires: Option<String>,
+    pub expired: bool,
     pub public_key: Key,
     pub allowed_ips: Vec<IpNet>,
     /// `YYYY-MM-DD`, if this tool made the keys.
     pub keys_since: Option<String>,
+    /// It has other keys, made this day, that take over as soon as it connects with them.
+    pub new_keys: Option<String>,
     /// `None` for a peer that is only on the running interface.
     pub has_preshared_key: Option<bool>,
     pub status: Status,
@@ -90,6 +109,9 @@ pub struct Overview {
     pub addresses: Vec<IpNet>,
     pub listen_port: Option<u16>,
     pub saves_config: bool,
+    /// Some device has new keys to use or an expiry date, but nothing is running to act on it
+    /// ([`Admin::plan_due`]).
+    pub unattended: bool,
     pub devices: Vec<Device>,
 }
 
@@ -229,9 +251,12 @@ impl Admin {
         let live = self.live_peers()?;
         let up = self.live.as_ref().map(|_| live.is_some());
         let mut rest = live.clone().unwrap_or_default();
-        let mut devices: Vec<Device> = doc
-            .peers
-            .iter()
+        rest.retain(|l| {
+            !doc.peers
+                .iter()
+                .any(|p| p.public_key == l.public_key && is_new_keys(&doc, p))
+        });
+        let mut devices: Vec<Device> = devices(&doc)
             .map(|p| {
                 let live_peer = rest
                     .iter()
@@ -245,9 +270,13 @@ impl Admin {
                 };
                 Device {
                     name: p.name.clone(),
+                    person: p.person.clone(),
+                    expires: p.expires.clone(),
+                    expired: expired(p),
                     public_key: p.public_key,
                     allowed_ips: p.allowed_ips.clone(),
                     keys_since: p.keys_since.clone(),
+                    new_keys: new_keys(&doc, p).map(|n| n.keys_since.clone().unwrap_or_default()),
                     has_preshared_key: Some(p.preshared_key.is_some()),
                     status,
                     live: live_peer,
@@ -256,9 +285,13 @@ impl Admin {
             .collect();
         devices.extend(rest.into_iter().map(|l| Device {
             name: None,
+            person: None,
+            expires: None,
+            expired: false,
             public_key: l.public_key,
             allowed_ips: l.allowed_ips.clone(),
             keys_since: None,
+            new_keys: None,
             has_preshared_key: None,
             status: Status::OnlyRunning,
             live: Some(l),
@@ -267,6 +300,12 @@ impl Admin {
             up,
             listen_port: doc.interface.listen_port,
             saves_config: doc.interface.saves_config(),
+            unattended: match &self.live {
+                Some(live) => {
+                    has_something_due(&doc, &self.store().held()?) && !live.is_watching(&self.interface)
+                }
+                None => false,
+            },
             addresses: doc.interface.addresses,
             devices,
         })
@@ -295,11 +334,12 @@ impl Admin {
             before,
             after: new.text(),
             undo: false,
+            automatic: false,
         }
     }
 
-    /// A new device. With no `ips`, takes the first free ones.
-    pub fn plan_add(&self, name: &str, ips: &[IpAddr]) -> Result<Plan> {
+    /// A new device. With no `ips`, takes the first free ones. `details` are the rest of what it has.
+    pub fn plan_add(&self, name: &str, ips: &[IpAddr], details: Details<'_>) -> Result<Plan> {
         let (before, doc) = self.open()?;
         let name = check_name(&doc, name, None)?;
         let mut taken: Vec<IpNet> = doc.peers.iter().flat_map(|p| p.allowed_ips.clone()).collect();
@@ -319,7 +359,13 @@ impl Admin {
             addresses::chosen(ips, server, &taken)?
         };
         let keys = NewKeys::generate()?;
-        let new = doc.add_peer(&name, &keys.private.public_key(), &keys.preshared, &ips, &today())?;
+        let public_key = keys.private.public_key();
+        let new = doc.add_peer(&name, &public_key, &keys.preshared, &ips, &today())?;
+        let details = Details {
+            name: None,
+            ..details
+        };
+        let (new, _) = edit(new, &public_key, details)?;
         let client = self.client(&doc, &name, ips, &keys)?;
         Ok(Plan {
             client: Some(client),
@@ -330,7 +376,7 @@ impl Admin {
     pub fn plan_remove(&self, device: &str) -> Result<Plan> {
         let (before, doc) = self.open()?;
         let peer = find(&doc, device)?;
-        let new = doc.remove_peer(peer)?;
+        let new = remove(&doc, &peer.public_key)?;
         Ok(self.plan(format!("remove {}", label(peer)), before, &doc, &new))
     }
 
@@ -341,7 +387,7 @@ impl Admin {
         if peer.paused {
             return Err(Error::refused(format!("{} is already paused", label(peer))));
         }
-        let new = doc.pause_peer(peer)?;
+        let new = pause(&doc, &peer.public_key)?;
         Ok(self.plan(format!("pause {}", label(peer)), before, &doc, &new))
     }
 
@@ -351,15 +397,79 @@ impl Admin {
         if !peer.paused {
             return Err(Error::refused(format!("{} is not paused", label(peer))));
         }
-        let new = doc.resume_peer(peer)?;
+        if expired(peer) {
+            return Err(Error::refused(format!(
+                "{} expired on {}: give it another date first, or none",
+                label(peer),
+                peer.expires.as_deref().unwrap_or_default()
+            )));
+        }
+        let new = resume(&doc, &peer.public_key)?;
         Ok(self.plan(format!("resume {}", label(peer)), before, &doc, &new))
+    }
+
+    /// [`Admin::plan_remove`] for all the devices of a person.
+    pub fn plan_remove_person(&self, person: &str) -> Result<Plan> {
+        self.plan_person(person, "remove", remove, |_| true)
+    }
+
+    /// [`Admin::plan_pause`] for all the devices of a person.
+    pub fn plan_pause_person(&self, person: &str) -> Result<Plan> {
+        self.plan_person(person, "pause", pause, |p| !p.paused)
+    }
+
+    /// [`Admin::plan_resume`] for all the devices of a person that haven't expired.
+    pub fn plan_resume_person(&self, person: &str) -> Result<Plan> {
+        self.plan_person(person, "resume", resume, |p| p.paused && !expired(p))
+    }
+
+    fn plan_person(
+        &self,
+        person: &str,
+        verb: &str,
+        change: fn(&Document, &Key) -> Result<Document>,
+        applies: fn(&Peer) -> bool,
+    ) -> Result<Plan> {
+        let (before, doc) = self.open()?;
+        let of_person = |p: &&Peer| p.person.as_deref().is_some_and(|n| same_name(n, person.trim()));
+        let theirs: Vec<&Peer> = devices(&doc).filter(of_person).collect();
+        let Some(first) = theirs.first() else {
+            return Err(Error::refused(format!("no device belongs to {}", person.trim())));
+        };
+        let person = first.person.clone().unwrap_or_default();
+        let chosen: Vec<&&Peer> = theirs.iter().filter(|p| applies(p)).collect();
+        if chosen.is_empty() {
+            return Err(Error::refused(format!("{person} has no device to {verb}")));
+        }
+        let mut new = Document::parse(&before)?;
+        for peer in &chosen {
+            new = change(&new, &peer.public_key)?;
+        }
+        let names: Vec<String> = chosen.iter().map(|p| label(p)).collect();
+        let action = format!("{verb} the devices of {person} ({})", names.join(", "));
+        Ok(self.plan(action, before, &doc, &new))
     }
 
     /// New keys for a device, with the same addresses. The old keys stop working at once.
     pub fn plan_rotate(&self, device: &str) -> Result<Plan> {
+        self.rotate(device, false)
+    }
+
+    /// Like [`Admin::plan_rotate`], but the old keys keep working until the device connects with
+    /// the new ones ([`Admin::plan_due`]).
+    pub fn plan_rotate_keeping_old(&self, device: &str) -> Result<Plan> {
+        self.rotate(device, true)
+    }
+
+    fn rotate(&self, device: &str, keep_old: bool) -> Result<Plan> {
         let (before, doc) = self.open()?;
         let peer = find(&doc, device)?;
         let name = label(peer);
+        if keep_old && peer.paused {
+            return Err(Error::refused(format!(
+                "{name} is paused, so there is no connection to keep: rotate it without keeping the old keys"
+            )));
+        }
         let ips = addresses::own(&doc.interface.addresses, &peer.allowed_ips);
         if ips.is_empty() {
             return Err(Error::refused(format!(
@@ -367,20 +477,143 @@ impl Admin {
             )));
         }
         let keys = NewKeys::generate()?;
-        let new = doc.rotate_peer(peer, &keys.private.public_key(), &keys.preshared, &today())?;
+        let (public_key, preshared) = (keys.private.public_key(), &keys.preshared);
+        // Keys from an earlier rotation that were never used.
+        let new = without_new_keys(&doc, peer)?;
+        let (new, action) = {
+            let peer = by_key(&new, &peer.public_key)?;
+            if keep_old {
+                let new = new.add_new_keys(peer, &public_key, preshared, &today())?;
+                (new, format!("rotate {name}, keeping the old keys for now"))
+            } else {
+                let new = new.rotate_peer(peer, &public_key, preshared, &today())?;
+                (new, format!("rotate {name}"))
+            }
+        };
         let client = self.client(&doc, &name, ips, &keys)?;
         Ok(Plan {
             client: Some(client),
-            ..self.plan(format!("rotate {name}"), before, &doc, &new)
+            ..self.plan(action, before, &doc, &new)
         })
     }
 
-    pub fn plan_rename(&self, device: &str, name: &str) -> Result<Plan> {
+    /// Discards new keys that the device hasn't used yet; it stays with the ones it has.
+    pub fn plan_cancel_rotation(&self, device: &str) -> Result<Plan> {
         let (before, doc) = self.open()?;
         let peer = find(&doc, device)?;
-        let name = check_name(&doc, name, Some(peer))?;
-        let new = doc.rename_peer(peer, &name)?;
-        Ok(self.plan(format!("rename {} to {name}", label(peer)), before, &doc, &new))
+        if new_keys(&doc, peer).is_none() {
+            return Err(Error::refused(format!(
+                "{} has no new keys waiting to be used",
+                label(peer)
+            )));
+        }
+        let new = without_new_keys(&doc, peer)?;
+        Ok(self.plan(
+            format!("discard the new keys of {}", label(peer)),
+            before,
+            &doc,
+            &new,
+        ))
+    }
+
+    /// What has to happen by now without anybody asking for it. `None` if there is nothing.
+    ///
+    /// - The devices that have connected with their new keys move to them, with the addresses they
+    ///   had, and lose the old ones.
+    /// - The devices whose last day has passed are paused.
+    pub fn plan_due(&self) -> Result<Option<Plan>> {
+        let (before, doc) = self.open()?;
+        let held = self.store().held()?;
+        let mut new = Document::parse(&before)?;
+        let mut actions = Vec::new();
+
+        let live = if doc.peers.iter().any(|p| waits_to_connect(&doc, p, &held)) {
+            self.live_peers()?.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        // Nobody used these keys before, so any handshake is the device connecting with them.
+        let connected = |p: &Peer| {
+            let handshake = |l: &LivePeer| l.public_key == p.public_key && l.last_handshake.is_some();
+            waits_to_connect(&doc, p, &held) && live.iter().any(handshake)
+        };
+        for peer in devices(&doc) {
+            let Some(next) = new_keys(&doc, peer).filter(|n| connected(n)) else {
+                continue;
+            };
+            let preshared = next.preshared_key.ok_or_else(|| {
+                Error::refused(format!("the new keys of {} have no PresharedKey", label(peer)))
+            })?;
+            let since = next.keys_since.clone().unwrap_or_else(today);
+            new = without_new_keys(&new, peer)?;
+            let old = by_key(&new, &peer.public_key)?;
+            new = new.rotate_peer(old, &next.public_key, &preshared, &since)?;
+            actions.push(format!("switch {} to its new keys", label(peer)));
+        }
+
+        let late: Vec<(Key, String)> = devices(&new)
+            .filter(|p| expires_later(p, &held) && expired(p))
+            .map(|p| (p.public_key, label(p)))
+            .collect();
+        for (key, name) in late {
+            new = pause(&new, &key)?;
+            actions.push(format!("pause {name}, which expired"));
+        }
+
+        if actions.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(Plan {
+            automatic: true,
+            ..self.plan(actions.join("; "), before, &doc, &new)
+        }))
+    }
+
+    /// Whether nothing is left that could become due. If so, what waits for it is turned off.
+    pub fn nothing_due(&self) -> Result<bool> {
+        let store = self.store();
+        let nothing = || -> Result<bool> {
+            let doc = Document::parse(&store::read(&self.conf)?)?;
+            Ok(!has_something_due(&doc, &store.held()?))
+        };
+        if !nothing()? {
+            return Ok(false);
+        }
+        // Again with the lock, so that it isn't turned off just when a change turns it on.
+        let _lock = store.lock()?;
+        if !nothing()? {
+            return Ok(false);
+        }
+        match &self.live {
+            Some(live) if live.is_watching(&self.interface) => live.watch(&self.interface, false)?,
+            _ => {}
+        }
+        Ok(true)
+    }
+
+    pub fn plan_rename(&self, device: &str, name: &str) -> Result<Plan> {
+        self.plan_edit(
+            device,
+            Details {
+                name: Some(name),
+                ..Details::default()
+            },
+        )
+    }
+
+    pub fn plan_edit(&self, device: &str, details: Details<'_>) -> Result<Plan> {
+        let (before, doc) = self.open()?;
+        let peer = find(&doc, device)?;
+        let (new, done) = edit(Document::parse(&before)?, &peer.public_key, details)?;
+        if done.is_empty() {
+            return Err(Error::refused("there is nothing to change"));
+        }
+        Ok(self.plan(
+            format!("{}: {}", label(peer), done.join(", ")),
+            before,
+            &doc,
+            &new,
+        ))
     }
 
     /// Turns `SaveConfig` off, so that wg-quick stops rewriting the file. `None` if it is off.
@@ -425,6 +658,7 @@ impl Admin {
         let (old, new) = (Document::parse(&before)?, Document::parse(&previous)?);
         Ok(Plan {
             undo: true,
+            automatic: change.automatic,
             ..self.plan(format!("undo {}", change.action), before, &old, &new)
         })
     }
@@ -446,6 +680,7 @@ impl Admin {
             time: store::now(),
             action: plan.action.clone(),
             result: store::digest(&plan.after),
+            automatic: plan.automatic,
         };
         if plan.undo {
             store::write(&store.undone(), &plan.before)?;
@@ -465,11 +700,48 @@ impl Admin {
         if plan.undo {
             store.pop()?;
         }
+        self.watch(plan)?;
         Ok(match (&self.live, up) {
             (None, _) => Applied::FileOnly,
             (Some(_), false) => Applied::InterfaceDown,
             (Some(_), true) => Applied::Live,
         })
+    }
+
+    /// If the change left something that will become due, starts what waits for it. If it can't,
+    /// [`Overview::unattended`] tells.
+    fn watch(&self, plan: &Plan) -> Result<()> {
+        let store = self.store();
+        let doc = Document::parse(&plan.after)?;
+        if plan.undo && plan.automatic {
+            // Otherwise it would happen again at once.
+            let mut held = store.held()?;
+            let names = doc.peers.iter().filter_map(|p| {
+                if is_new_keys(&doc, p) {
+                    // Only the ones that this change had put to use.
+                    let before = Document::parse(&plan.before).ok()?;
+                    let used = by_key(&before, &p.public_key).is_ok_and(|p| !is_new_keys(&before, p));
+                    used.then(|| hold_keys(p))
+                } else {
+                    (!p.paused && expired(p)).then(|| hold_expiry(p))
+                }
+            });
+            held.extend(names);
+            // Forget the ones of devices that are gone.
+            held.retain(|h| {
+                doc.peers
+                    .iter()
+                    .any(|p| *h == hold_keys(p) || *h == hold_expiry(p))
+            });
+            store.hold(&held)?;
+        }
+        if let Some(live) = &self.live
+            && has_something_due(&doc, &store.held()?)
+            && !live.is_watching(&self.interface)
+        {
+            let _ = live.watch(&self.interface, true);
+        }
+        Ok(())
     }
 
     /// Applies the steps, or takes back the ones that worked.
@@ -616,6 +888,171 @@ fn steps(old: &Document, new: &Document) -> Vec<Step> {
     steps
 }
 
+/// Whether this peer is only the next keys of another one.
+fn is_new_keys(doc: &Document, peer: &Peer) -> bool {
+    peer.new_keys_for
+        .is_some_and(|k| k != peer.public_key && doc.peers.iter().any(|p| p.public_key == k))
+}
+
+/// The peers that are a device each.
+fn devices(doc: &Document) -> impl Iterator<Item = &Peer> {
+    doc.peers.iter().filter(|p| !is_new_keys(doc, p))
+}
+
+/// The keys that `peer` will have once it connects with them.
+fn new_keys<'a>(doc: &'a Document, peer: &Peer) -> Option<&'a Peer> {
+    doc.peers
+        .iter()
+        .find(|p| p.new_keys_for == Some(peer.public_key) && is_new_keys(doc, p))
+}
+
+fn hold_keys(peer: &Peer) -> String {
+    format!("keys {}", peer.public_key)
+}
+
+fn hold_expiry(peer: &Peer) -> String {
+    format!(
+        "expires {} {}",
+        peer.expires.as_deref().unwrap_or_default(),
+        peer.public_key
+    )
+}
+
+/// Whether these are new keys that take over when the device connects with them.
+fn waits_to_connect(doc: &Document, peer: &Peer, held: &[String]) -> bool {
+    is_new_keys(doc, peer) && !peer.paused && !held.contains(&hold_keys(peer))
+}
+
+/// Whether this device is paused when its last day passes.
+fn expires_later(peer: &Peer, held: &[String]) -> bool {
+    peer.expires.is_some() && !peer.paused && !held.contains(&hold_expiry(peer))
+}
+
+fn has_something_due(doc: &Document, held: &[String]) -> bool {
+    doc.peers
+        .iter()
+        .any(|p| waits_to_connect(doc, p, held) || expires_later(p, held))
+}
+
+fn expired(peer: &Peer) -> bool {
+    // Dates written like this sort as text.
+    peer.expires.as_deref().is_some_and(|date| *date < *today())
+}
+
+fn remove(doc: &Document, key: &Key) -> Result<Document> {
+    let new = without_new_keys(doc, by_key(doc, key)?)?;
+    new.remove_peer(by_key(&new, key)?)
+}
+
+fn pause(doc: &Document, key: &Key) -> Result<Document> {
+    let peer = by_key(doc, key)?;
+    let new = doc.pause_peer(peer)?;
+    match new_keys(&new, peer) {
+        Some(next) if !next.paused => new.pause_peer(next),
+        _ => Ok(new),
+    }
+}
+
+fn resume(doc: &Document, key: &Key) -> Result<Document> {
+    let peer = by_key(doc, key)?;
+    let new = doc.resume_peer(peer)?;
+    match new_keys(&new, peer) {
+        Some(next) if next.paused => new.resume_peer(next),
+        _ => Ok(new),
+    }
+}
+
+/// The file with the details changed, and what was done.
+fn edit(mut doc: Document, key: &Key, details: Details<'_>) -> Result<(Document, Vec<String>)> {
+    let mut done = Vec::new();
+    if let Some(name) = details.name {
+        let peer = by_key(&doc, key)?;
+        let name = check_name(&doc, name, Some(peer))?;
+        // The same name counts if until now it was a guess from the comments.
+        let renamed = doc.rename_peer(peer, &name)?;
+        if renamed.text() != doc.text() {
+            doc = renamed;
+            done.push(format!("rename to {name}"));
+        }
+    }
+    if let Some(person) = details.person {
+        let peer = by_key(&doc, key)?;
+        let person = check_person(&doc, person)?;
+        if peer.person != person {
+            doc = doc.set_person(peer, person.as_deref())?;
+            done.push(match person {
+                Some(person) => format!("belongs to {person}"),
+                None => "belongs to nobody".into(),
+            });
+        }
+    }
+    if let Some(date) = details.expires {
+        let peer = by_key(&doc, key)?;
+        let date = check_date(date)?;
+        // One that already passed can stay, but not be set.
+        if peer.expires != date {
+            if let Some(date) = date.as_deref().filter(|d| **d < *today()) {
+                return Err(Error::refused(format!(
+                    "{date} has already passed: pause the device instead"
+                )));
+            }
+            doc = doc.set_expires(peer, date.as_deref())?;
+            done.push(match date {
+                Some(date) => format!("expires after {date}"),
+                None => "doesn't expire".into(),
+            });
+        }
+    }
+    Ok((doc, done))
+}
+
+/// The person as it is already written in other devices, or `None` for nobody.
+fn check_person(doc: &Document, person: &str) -> Result<Option<String>> {
+    let person = person.trim();
+    if person.is_empty() || person.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if person.chars().count() > MAX_NAME || person.chars().any(char::is_control) {
+        return Err(Error::refused(format!(
+            "a person needs 1 to {MAX_NAME} characters, in one line"
+        )));
+    }
+    let mut people = doc.peers.iter().filter_map(|p| p.person.as_deref());
+    let known = people.find(|p| same_name(p, person));
+    Ok(Some(known.unwrap_or(person).to_owned()))
+}
+
+fn check_date(text: &str) -> Result<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() || text.eq_ignore_ascii_case("never") {
+        return Ok(None);
+    }
+    let days = text.strip_suffix('d').and_then(|n| n.parse::<u32>().ok());
+    if let Some(days) = days.filter(|d| (1..=36_500).contains(d)) {
+        return Ok(Some(utc_date(store::now() + u64::from(days) * 86_400)));
+    }
+    if store::date_secs(text).is_none() {
+        return Err(Error::refused(format!(
+            "`{text}` is not a date like 2027-01-31, a number of days like 30d, or never"
+        )));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+/// The file without the keys that `peer` hasn't used yet.
+fn without_new_keys(doc: &Document, peer: &Peer) -> Result<Document> {
+    let mut new = doc.edited(|_| {})?;
+    while let Some(next) = new_keys(&new, peer) {
+        new = new.remove_peer(next)?;
+    }
+    Ok(new)
+}
+
+fn by_key<'a>(doc: &'a Document, key: &Key) -> Result<&'a Peer> {
+    let found = doc.peers.iter().find(|p| p.public_key == *key);
+    found.ok_or_else(|| Error::NoSuchDevice(key.to_string()))
+}
+
 /// How a peer is called in messages.
 fn label(peer: &Peer) -> String {
     peer.name
@@ -631,7 +1068,7 @@ fn find<'a>(doc: &'a Document, device: &str) -> Result<&'a Peer> {
         [peer] => Ok(Some(peer)),
         _ => Err(Error::Ambiguous(device.to_owned())),
     };
-    let by = |test: &dyn Fn(&Peer) -> bool| only(doc.peers.iter().filter(|p| test(p)).collect());
+    let by = |test: &dyn Fn(&Peer) -> bool| only(devices(doc).filter(|p| test(p)).collect());
     if let Some(p) = by(&|p| p.name.as_deref().is_some_and(|n| same_name(n, device)))? {
         return Ok(p);
     }

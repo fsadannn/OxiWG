@@ -170,12 +170,31 @@ fn does_the_same_as_the_commands() {
     assert!(client["qr"].as_str().unwrap().starts_with("<svg"));
     let key = added["state"]["devices"][1]["key"].as_str().unwrap().to_owned();
 
-    p.ok("rename", json!({ "device": key, "name": "phone" }));
+    let edit = json!({ "device": key, "name": "phone", "person": "Caro", "expires": "2999-12-31" });
+    let edited = p.ok("edit", edit)["state"]["devices"][1].clone();
+    assert_eq!(
+        (&edited["name"], &edited["person"]),
+        (&json!("phone"), &json!("Caro"))
+    );
+    assert_eq!(
+        (&edited["expires"], &edited["expired"]),
+        (&json!("2999-12-31"), &json!(false))
+    );
+    let paused = p.ok("pause-person", json!({ "person": "caro" }));
+    assert_eq!(paused["state"]["devices"][1]["status"], "paused");
+    p.ok("resume-person", json!({ "person": "caro" }));
     let paused = p.ok("pause", json!({ "device": key }));
     assert_eq!(paused["state"]["devices"][1]["status"], "paused");
     p.ok("resume", json!({ "device": key }));
     let rotated = p.ok("rotate", json!({ "device": key }));
     assert_ne!(rotated["state"]["devices"][1]["key"], key.as_str());
+    let device = rotated["state"]["devices"][1]["key"].clone();
+    let kept = p.ok("rotate", json!({ "device": device, "keep_old": true }));
+    assert!(kept["done"]["client"]["conf"].is_string());
+    assert_eq!(kept["state"]["devices"][1]["key"], device);
+    assert!(kept["state"]["devices"][1]["newKeys"].is_string());
+    let kept = p.ok("cancel-rotation", json!({ "device": device }));
+    assert_eq!(kept["state"]["devices"][1]["newKeys"], Value::Null);
     p.ok("remove", json!({ "device": ANA }));
     let undone = p.ok("undo", json!({}));
     assert_eq!(undone["state"]["devices"].as_array().unwrap().len(), 2);

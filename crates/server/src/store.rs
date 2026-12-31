@@ -24,6 +24,9 @@ pub(crate) struct Change {
     pub action: String,
     /// SHA-256 of the file as the change left it, to notice edits made by hand later.
     pub result: String,
+    /// It wasn't asked for: it was due.
+    #[serde(default)]
+    pub automatic: bool,
 }
 
 /// A copy of the `.conf`.
@@ -57,6 +60,15 @@ pub(crate) fn read(path: &Path) -> Result<String> {
 /// Replaces a file in one step, so a power cut leaves either the old one or the new one. Keeps
 /// the owner and permissions; new files are only for their owner.
 pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
+    write_as(path, text, 0o600)
+}
+
+/// Like [`write`], for new files that anyone can read.
+pub(crate) fn write_public(path: &Path, text: &str) -> Result<()> {
+    write_as(path, text, 0o644)
+}
+
+fn write_as(path: &Path, text: &str, mode: u32) -> Result<()> {
     // Through a symlink, replace the file it points to and not the link.
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut temp = path.clone().into_os_string();
@@ -67,7 +79,7 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(mode)
             .open(&temp)?;
         if let Ok(old) = fs::metadata(path) {
             fchown(&file, Some(old.uid()), Some(old.gid()))?;
@@ -208,6 +220,26 @@ impl Store {
         open().map_err(Error::file(&path))
     }
 
+    fn held_path(&self) -> PathBuf {
+        self.dir.join("held.json")
+    }
+
+    /// Changes that happen on their own but someone undid, so they don't happen again.
+    pub fn held(&self) -> Result<Vec<String>> {
+        let path = self.held_path();
+        if !path.try_exists().map_err(Error::file(&path))? {
+            return Ok(Vec::new());
+        }
+        serde_json::from_str(&read(&path)?).map_err(|e| Error::file(&path)(e.into()))
+    }
+
+    pub fn hold(&self, held: &[String]) -> Result<()> {
+        write(
+            &self.held_path(),
+            &serde_json::to_string(held).expect("plain data"),
+        )
+    }
+
     fn settings_path(&self) -> PathBuf {
         self.dir.join("settings.json")
     }
@@ -316,6 +348,24 @@ pub fn utc_date(secs: u64) -> String {
     format!("{year:04}-{month:02}-{date:02}")
 }
 
+/// When a `YYYY-MM-DD` starts in UTC. `None` if there is no such day.
+pub(crate) fn date_secs(date: &str) -> Option<u64> {
+    let mut parts = date.splitn(3, '-').map(|p| p.parse::<u64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
+        return None;
+    }
+    // The inverse of `utc_date`.
+    let (y, m) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = y * 365 + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day;
+    let secs = days.checked_sub(719_469)?.checked_mul(86_400)?;
+    (utc_date(secs) == date).then_some(secs)
+}
+
 /// `YYYY-MM-DD HH:MM` in UTC.
 pub fn utc_time(secs: u64) -> String {
     let minutes = secs / 60 % 1_440;
@@ -336,6 +386,20 @@ mod tests {
             (1_798_675_200, "2026-12-31"),
         ] {
             assert_eq!(utc_date(secs), date);
+            assert_eq!(date_secs(date), Some(secs / 86_400 * 86_400));
+        }
+        for bad in [
+            "",
+            "2027",
+            "2027-02-29",
+            "2027-13-01",
+            "2027-1-01",
+            "27-01-01",
+            "2027-01-00",
+            "x-y-z",
+            "2027-01-99999999999999999999",
+        ] {
+            assert_eq!(date_secs(bad), None, "{bad}");
         }
         assert_eq!(utc_time(1_798_588_799), "2026-12-29 23:59");
     }

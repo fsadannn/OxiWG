@@ -17,13 +17,14 @@ It has its own versions, apart from the OxiWG client: on the
 for ARM, [build it](DEVELOPMENT.md#server-tool-cargo-xtask-dist-server)):
 
 ```sh
-curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.2.0/oxiwg-server-linux-x64.tar.gz
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.3.0/oxiwg-server-linux-x64.tar.gz
 tar -xzf oxiwg-server-linux-x64.tar.gz
 sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 ```
 
 It needs `wireguard-tools` and `iproute2`, which a server with `wg-quick` already has. To update it, do
-the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server` and, if you don't want the backups,
+the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server`,
+`/etc/systemd/system/oxiwg-server-watch@.service` if it is there and, if you don't want the backups,
 `/var/lib/oxiwg-server`.
 
 ## First steps
@@ -96,6 +97,46 @@ sudo oxiwg-server remove ana
   a device that had none (`list` marks them).
 - A paused device keeps its address. After `resume`, it may take around 15 seconds to connect again.
 - If a command would disconnect the device you are connected through, it warns you first.
+
+### New keys without cutting the device
+
+`rotate` cuts the device at once, which is what you want if it was lost. To change the keys of one that is in
+use, for example a friend's, keep the old ones for a while:
+
+```sh
+sudo oxiwg-server rotate ana-phone --keep-old
+sudo oxiwg-server rotate ana-phone --cancel     # changed your mind: discard the new keys
+```
+
+1. You get the new QR code or file. The device goes on working with the configuration it has.
+2. When it connects with the new one, the server gives it the same address and removes the old keys. The
+   first time, that takes around 2 seconds.
+
+There is no time limit, and a device that only disconnects doesn't lose its old keys. Meanwhile, `list` says
+_new keys not used yet_. Whoever gets the new configuration takes the device's place, so send it as you
+would a password.
+
+### People and expiry dates
+
+```sh
+sudo oxiwg-server add caro-tv --person Caro --expires 30d
+sudo oxiwg-server person ana-phone Ana          # or none
+sudo oxiwg-server expire ana-phone 2027-01-31   # or 30d, or never
+sudo oxiwg-server pause --person Caro           # also resume and remove
+```
+
+- `list` and the panel group the devices by person, and you can pause, resume or remove all of a person's
+  devices at once.
+- The date is the last day the device can connect, in UTC. After it, the device is paused, not removed: to
+  let it in again, give it another date (or `never`) and `resume` it.
+- If you `undo` a pause because of the date, the device stays in until you change its date.
+
+### What runs on its own
+
+Something has to notice that new keys are in use or that a day has passed. It is a small systemd service,
+`oxiwg-server-watch@wg0`. The tool starts it when a device needs it, it comes back after a restart of the
+server, and it turns itself off when there is nothing left to wait for. On a server without systemd, leave
+`sudo oxiwg-server watch` running.
 
 ## Backups
 

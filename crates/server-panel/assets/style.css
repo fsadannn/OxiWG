@@ -299,6 +299,48 @@ input {
   font: 16px var(--mono);
 }
 
+.person {
+  margin-top: 8px;
+}
+
+.person h2 {
+  font-size: 16px;
+  color: var(--copper-light);
+}
+
+.small {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+.option {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+  gap: 12px;
+  padding: 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.option:has(:checked) {
+  border-color: var(--copper);
+}
+
+.option input {
+  width: 20px;
+  min-height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--copper);
+}
+
+.option strong {
+  display: block;
+  color: var(--text);
+  font-size: 16px;
+}
+
 input::placeholder {
   color: #6f7587;
 }

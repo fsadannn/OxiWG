@@ -9,11 +9,16 @@ use ipnet::IpNet;
 use oxiwg_config::{Key, PrivateKey};
 
 use crate::error::{Error, Result};
+use crate::store::date_secs;
 
 /// Starts every line of a paused device. `wg-quick` sees a comment.
 const PAUSED: &str = "#paused# ";
 const NAME: &str = "Name";
 const KEYS_SINCE: &str = "KeysSince";
+/// In a [`Peer`] that only holds the next keys of another one: the public key of that one.
+const NEW_KEYS_FOR: &str = "NewKeysFor";
+const PERSON: &str = "Person";
+const EXPIRES: &str = "Expires";
 
 /// Settings `wg` and `wg-quick` know. A comment that sets one is a setting someone turned off,
 /// not a description.
@@ -83,6 +88,14 @@ pub(crate) struct Peer {
     /// `YYYY-MM-DD` from `# KeysSince = …`.
     pub keys_since: Option<String>,
     keys_since_line: Option<usize>,
+    /// This is not another device but new keys for the one with this key.
+    pub new_keys_for: Option<Key>,
+    /// Whose device it is.
+    pub person: Option<String>,
+    person_line: Option<usize>,
+    /// Last day it can connect, `YYYY-MM-DD` in UTC.
+    pub expires: Option<String>,
+    expires_line: Option<usize>,
 }
 
 enum Line<'a> {
@@ -204,6 +217,11 @@ struct Notes {
     name_line: Option<usize>,
     keys_since: Option<String>,
     keys_since_line: Option<usize>,
+    new_keys_for: Option<Key>,
+    person: Option<String>,
+    person_line: Option<usize>,
+    expires: Option<String>,
+    expires_line: Option<usize>,
     /// A free-form comment that looks like the name.
     guess: Option<String>,
 }
@@ -231,6 +249,20 @@ impl Notes {
                 if key.eq_ignore_ascii_case(KEYS_SINCE) && notes.keys_since_line.is_none() {
                     notes.keys_since = Some(value);
                     notes.keys_since_line = Some(i);
+                    continue;
+                }
+                if key.eq_ignore_ascii_case(PERSON) && notes.person_line.is_none() {
+                    notes.person = Some(value).filter(|v| !v.is_empty());
+                    notes.person_line = Some(i);
+                    continue;
+                }
+                if key.eq_ignore_ascii_case(EXPIRES) && notes.expires_line.is_none() {
+                    notes.expires = Some(value);
+                    notes.expires_line = Some(i);
+                    continue;
+                }
+                if key.eq_ignore_ascii_case(NEW_KEYS_FOR) {
+                    notes.new_keys_for = value.parse().ok();
                     continue;
                 }
             }
@@ -354,6 +386,15 @@ impl Document {
             }
             let end = trailing(&lines, b.last, limit);
             let notes = Notes::read(&lines, start, b.header, end);
+            if let (Some(date), Some(line)) = (&notes.expires, notes.expires_line)
+                && date_secs(date).is_none()
+            {
+                // Taking it as "never" would leave someone in without anybody noticing.
+                return Err(conf(
+                    line,
+                    format!("`{date}` in {EXPIRES} is not a date like 2027-01-31"),
+                ));
+            }
             peers.push(Peer {
                 start,
                 header: b.header,
@@ -370,6 +411,11 @@ impl Document {
                 name_line: notes.name_line,
                 keys_since: notes.keys_since,
                 keys_since_line: notes.keys_since_line,
+                new_keys_for: notes.new_keys_for,
+                person: notes.person,
+                person_line: notes.person_line,
+                expires: notes.expires,
+                expires_line: notes.expires_line,
             });
         }
 
@@ -392,7 +438,7 @@ impl Document {
     }
 
     /// Same document after `edit`, parsed again.
-    fn edited(&self, edit: impl FnOnce(&mut Vec<String>)) -> Result<Self> {
+    pub fn edited(&self, edit: impl FnOnce(&mut Vec<String>)) -> Result<Self> {
         let mut lines = self.lines.clone();
         edit(&mut lines);
         Self::from_lines(lines)
@@ -407,6 +453,27 @@ impl Document {
         today: &str,
     ) -> Result<Self> {
         let ips: Vec<String> = allowed_ips.iter().map(ToString::to_string).collect();
+        self.append_peer(&[
+            format!("# {NAME} = {name}"),
+            format!("# {KEYS_SINCE} = {today}"),
+            format!("PublicKey = {public_key}"),
+            format!("PresharedKey = {preshared_key}"),
+            format!("AllowedIPs = {}", ips.join(", ")),
+        ])
+    }
+
+    /// New keys for `peer`, which keeps the ones it has. They can connect but have no address:
+    /// WireGuard gives each address to a single peer.
+    pub fn add_new_keys(&self, peer: &Peer, public_key: &Key, preshared: &Key, today: &str) -> Result<Self> {
+        self.append_peer(&[
+            format!("# {NEW_KEYS_FOR} = {}", peer.public_key),
+            format!("# {KEYS_SINCE} = {today}"),
+            format!("PublicKey = {public_key}"),
+            format!("PresharedKey = {preshared}"),
+        ])
+    }
+
+    fn append_peer(&self, settings: &[String]) -> Result<Self> {
         self.edited(|lines| {
             if let Some(last) = lines.last_mut() {
                 if !last.ends_with('\n') {
@@ -416,16 +483,8 @@ impl Document {
                     lines.push(self.eol.to_owned());
                 }
             }
-            for line in [
-                "[Peer]".to_owned(),
-                format!("# {NAME} = {name}"),
-                format!("# {KEYS_SINCE} = {today}"),
-                format!("PublicKey = {public_key}"),
-                format!("PresharedKey = {preshared_key}"),
-                format!("AllowedIPs = {}", ips.join(", ")),
-            ] {
-                lines.push(line + self.eol);
-            }
+            lines.push(format!("[Peer]{}", self.eol));
+            lines.extend(settings.iter().map(|line| format!("{line}{}", self.eol)));
         })
     }
 
@@ -462,6 +521,29 @@ impl Document {
         self.edited(|lines| match peer.name_line {
             Some(i) => set_value(&mut lines[i], name),
             None => lines.insert(peer.header + 1, self.comment(peer, NAME, name)),
+        })
+    }
+
+    /// `None` leaves it without a person.
+    pub fn set_person(&self, peer: &Peer, person: Option<&str>) -> Result<Self> {
+        self.set_note(peer, PERSON, peer.person_line, person)
+    }
+
+    /// `None` for a device that doesn't expire.
+    pub fn set_expires(&self, peer: &Peer, date: Option<&str>) -> Result<Self> {
+        self.set_note(peer, EXPIRES, peer.expires_line, date)
+    }
+
+    fn set_note(&self, peer: &Peer, key: &str, line: Option<usize>, value: Option<&str>) -> Result<Self> {
+        self.edited(|lines| match (line, value) {
+            (Some(i), Some(value)) => set_value(&mut lines[i], value),
+            (Some(i), None) => drop(lines.remove(i)),
+            // After the name, if it is where this tool writes it.
+            (None, Some(value)) => {
+                let after = peer.name_line.filter(|i| *i > peer.header).unwrap_or(peer.header);
+                lines.insert(after + 1, self.comment(peer, key, value));
+            }
+            (None, None) => {}
         })
     }
 

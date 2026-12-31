@@ -150,6 +150,14 @@ apart from the three programs above. The library has all the logic so that anoth
   backup, replaces the file atomically and applies the steps. If a step fails, everything goes back.
 - **`wg set`, not `wg syncconf`.** Steps come from comparing the old and the new file, so peers that only
   the running interface has are never dropped. Routes follow `wg-quick`'s rules, `Table` included.
+- **Rotating without a cut.** WireGuard gives an address to a single peer, so the new keys are a second
+  `[Peer]` with `# NewKeysFor = <current key>` and no `AllowedIPs`: it can complete a handshake but gets no
+  traffic, also after `wg-quick` restarts. `Admin::plan_due` looks for that handshake and then
+  puts the new keys in the device's own `[Peer]`.
+- **What happens on its own.** `plan_due` also pauses devices whose `# Expires = …` has passed.
+  `oxiwg-server watch` calls it every 2 seconds, in a systemd service (`watcher.rs`) that `commit` starts
+  when something can become due and that disables itself when nothing can. Undoing one of these changes
+  writes it in `held.json`, so that it doesn't happen again at once.
 - **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
 - Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
 
@@ -168,6 +176,10 @@ one request per connection, size and time limits, and no files served except the
 There is no WireGuard module in many containers; to try it for real there, install `wireguard-tools` and
 `wireguard-go` (`wg-quick` falls back to it) and use network namespaces. `--config-dir` works on a copy
 without touching any interface.
+
+_Release server tool_ also uses the program it builds on a GitHub runner, which has the kernel's WireGuard
+and systemd: [tests/server/e2e.sh](../tests/server/e2e.sh). It can run on any branch without making a
+release. The script changes the machine's network and `/etc/wireguard`: run it only on a throwaway one.
 
 ### The window
 
@@ -440,7 +452,7 @@ version in a comment next to it; update both together.
 | ----------------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | CI                            | [ci.yml](../.github/workflows/ci.yml)           | fmt, clippy and tests on Windows, macOS and Linux                                                                                                                                                                                                                                                         |
 | Release build                 | [release.yml](../.github/workflows/release.yml) | `cargo xtask dist` (or `dist-log` with **usage_log** ticked) for Windows (default) or all platforms, plus the Windows setup program (`--installer`); the packages are run artifacts for 30 days. With **release_tag** (`v` + the `Cargo.toml` version, e.g. `v0.1.0`) it also creates a _draft_ GitHub Release with one zip per platform and the setup program; review it and publish it from the Releases page |
-| Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 Linux; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
+| Release server tool | [release-server.yml](../.github/workflows/release-server.yml) | `cargo xtask dist-server` for x64 Linux, and tries it on a real server; with **draft_release** ticked, also a _draft_ GitHub Release `server-v<version>` |
 | Windows test                  | [windows-test.yml](../.github/workflows/windows-test.yml) | Installs OxiWG on Windows runners and tries it for real: see [below](#windows-test) |
 | Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
 | Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |

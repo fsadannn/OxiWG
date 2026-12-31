@@ -1,9 +1,9 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use oxiwg_server::{Admin, Applied, Plan, Settings, Status};
+use oxiwg_server::{Admin, Applied, Details, Plan, Settings, Status};
 
 use crate::args::Args;
 use crate::qr::Qr;
@@ -16,12 +16,18 @@ usage: oxiwg-server [-i <interface>] <command>
 
 devices:
   list                      devices, last time seen and traffic since the interface started
-  add <name> [--ip <ip>]    new device: keys, a free address and its QR code
+  add <name> [--ip <ip>] [--person <name>] [--expires <date>]
+                            new device: keys, a free address and its QR code
   rotate <device>           new keys and QR code; the old ones stop working at once
+  rotate <device> --keep-old  the old ones work until the device connects with the new ones
+  rotate <device> --cancel  discard new keys that it hasn't used yet
   pause <device>            disconnect it and keep it for later
   resume <device>
   remove <device>
   rename <device> <name>
+  person <device> <name|none>  whose it is; `list` groups them
+  expire <device> <date|30d|never>  last day it can connect (UTC); then it is paused
+  pause|resume|remove --person <name>  all the devices of a person
 A <device> is its name, its address or the start of its public key.
 
 backups (one is taken before every change):
@@ -32,6 +38,8 @@ backups (one is taken before every change):
   delete-backup <name>
 
 server:
+  watch [--once]            switch devices that connect with new keys and pause the ones that
+                            expire; if the server has systemd, it runs on its own when needed
   setup                     show what new devices get
   setup --endpoint <host[:port]>  public name or address of this server
         --dns <ip,...>|none   --allowed-ips <net,...>   --mtu <n>|auto
@@ -113,22 +121,40 @@ fn run(args: &Args) -> Result {
             Ok(())
         }
         ["add", name] => {
-            args.only(&[KEYS, &["--ip"]].concat())?;
+            args.only(&[KEYS, &["--ip", "--person", "--expires"]].concat())?;
             let ips = match args.option("--ip") {
                 Some(ips) => values(ips, "--ip")?,
                 None => Vec::new(),
             };
             let admin = admin(args)?;
-            commit(
-                args,
-                &admin,
-                &admin.plan_add(name, &ips).map_err(hint_root)?,
-                None,
-            )
+            let details = Details {
+                name: None,
+                person: args.option("--person"),
+                expires: args.option("--expires"),
+            };
+            let plan = admin.plan_add(name, &ips, details).map_err(hint_root)?;
+            commit(args, &admin, &plan, None)?;
+            warn_unattended(args, &admin)
         }
         ["rotate", device] => {
-            args.only(KEYS)?;
+            args.only(&[KEYS, &["--keep-old", "--cancel"]].concat())?;
             let admin = admin(args)?;
+            if args.flag("--cancel") {
+                args.only(&[CHANGE, &["--cancel"]].concat())?;
+                let plan = admin.plan_cancel_rotation(device).map_err(hint_root)?;
+                return commit(args, &admin, &plan, None);
+            }
+            if args.flag("--keep-old") {
+                let plan = admin.plan_rotate_keeping_old(device).map_err(hint_root)?;
+                commit(args, &admin, &plan, None)?;
+                if !args.flag("--dry-run") {
+                    eprintln!(
+                        "The old keys work until the device connects with the new ones. Then it gets its \
+                         address, and the old ones stop working."
+                    );
+                }
+                return warn_unattended(args, &admin);
+            }
             let plan = admin.plan_rotate(device).map_err(hint_root)?;
             let ask = "It will be disconnected until it gets the new configuration.";
             commit(args, &admin, &plan, Some(ask))
@@ -163,6 +189,40 @@ fn run(args: &Args) -> Result {
                 &admin.plan_rename(device, name).map_err(hint_root)?,
                 None,
             )
+        }
+        ["person", device, person] => {
+            args.only(CHANGE)?;
+            let details = Details {
+                person: Some(person),
+                ..Details::default()
+            };
+            let admin = admin(args)?;
+            let plan = admin.plan_edit(device, details).map_err(hint_root)?;
+            commit(args, &admin, &plan, None)
+        }
+        ["expire", device, date] => {
+            args.only(CHANGE)?;
+            let details = Details {
+                expires: Some(date),
+                ..Details::default()
+            };
+            let admin = admin(args)?;
+            let plan = admin.plan_edit(device, details).map_err(hint_root)?;
+            commit(args, &admin, &plan, None)?;
+            warn_unattended(args, &admin)
+        }
+        [verb @ ("pause" | "resume" | "remove")] if args.option("--person").is_some() => {
+            args.only(&[CHANGE, &["--person"]].concat())?;
+            let person = args.option("--person").expect("just checked");
+            let admin = admin(args)?;
+            let plan = match verb {
+                "pause" => admin.plan_pause_person(person),
+                "resume" => admin.plan_resume_person(person),
+                _ => admin.plan_remove_person(person),
+            };
+            let ask = "They will not be able to connect any more.";
+            let ask = (verb == "remove").then_some(ask);
+            commit(args, &admin, &plan.map_err(hint_root)?, ask)
         }
         ["undo"] => {
             args.only(&["--dry-run", "--yes", "--force"])?;
@@ -209,12 +269,51 @@ fn run(args: &Args) -> Result {
             eprintln!("deleted backup {name}");
             Ok(())
         }
+        ["watch"] => {
+            args.only(&["--once"])?;
+            watch(&admin(args)?, args.flag("--once"))
+        }
         ["setup"] => setup(args),
         ["panel"] => panel(args),
         [command, ..] => Err(format!(
             "`{command}` isn't used like that; see `oxiwg-server --help`"
         )),
         [] => unreachable!("handled above"),
+    }
+}
+
+/// If the change needs something to happen later and the server can't do it on its own.
+fn warn_unattended(args: &Args, admin: &Admin) -> Result {
+    if !args.flag("--dry-run") && admin.overview().map_err(hint_root)?.unattended {
+        eprintln!("{}", show::UNATTENDED);
+    }
+    Ok(())
+}
+
+/// How often to look if a device has connected with its new keys. Until then it has no Internet.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+const AFTER_ERROR: Duration = Duration::from_secs(10);
+
+fn watch(admin: &Admin, once: bool) -> Result {
+    let act = || -> std::result::Result<bool, oxiwg_server::Error> {
+        if let Some(plan) = admin.plan_due()? {
+            admin.commit(&plan)?;
+            eprintln!("{}: done", plan.action);
+        }
+        admin.nothing_due()
+    };
+    loop {
+        match act() {
+            Ok(true) => return Ok(()),
+            Ok(false) if once => return Ok(()),
+            Ok(false) => std::thread::sleep(LOOK_EVERY),
+            Err(e) if once => return Err(hint_root(e)),
+            // Someone may be changing the file right now.
+            Err(e) => {
+                eprintln!("{e}; trying again");
+                std::thread::sleep(AFTER_ERROR);
+            }
+        }
     }
 }
 
@@ -408,7 +507,7 @@ fn commit(args: &Args, admin: &Admin, plan: &Plan, warning: Option<&str>) -> Res
         if conf {
             print(&client.text);
         }
-        eprintln!("This is the only time it is shown. If it gets lost, use `rotate`.");
+        eprintln!("This is the only time it is shown. If it gets lost, use `rotate` again.");
     }
     Ok(())
 }

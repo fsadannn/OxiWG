@@ -2,7 +2,7 @@
 name = "oxiwg-server-cli"
 description = "`oxiwg-server` command: add, remove, pause and rotate the devices of a wg-quick server"
 # Its own version: it is released apart from the client (tags `server-v<version>`).
-version = "0.2.0"
+version = "0.3.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
