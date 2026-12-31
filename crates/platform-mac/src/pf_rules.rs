@@ -14,13 +14,18 @@ fn list<T: ToString>(items: &[T]) -> String {
     format!("{{ {} }}", items.join(", "))
 }
 
-/// DNS protection for one family (`inet` or `inet6`): port 53 only towards `servers`.
-fn dns_rules(out: &mut Vec<String>, family: &str, servers: &[IpAddr]) {
-    if !servers.is_empty() {
-        out.push(format!(
-            "pass out quick {family} proto {{ tcp, udp }} from any to {} port 53",
-            list(servers)
-        ));
+/// DNS protection for one family (`inet` or `inet6`): port 53 only towards the tunnel's servers,
+/// and with the kill switch only through `tunnel`.
+fn dns_rules(out: &mut Vec<String>, family: &str, servers: &[IpAddr], policy: &FirewallPolicy, tunnel: &str) {
+    let (inside, anywhere): (Vec<IpAddr>, Vec<IpAddr>) =
+        servers.iter().partition(|ip| policy.only_through_tunnel(**ip));
+    for (servers, on) in [(inside, format!("on {tunnel} ")), (anywhere, String::new())] {
+        if !servers.is_empty() {
+            out.push(format!(
+                "pass out quick {on}{family} proto {{ tcp, udp }} from any to {} port 53",
+                list(&servers)
+            ));
+        }
     }
     out.push(format!(
         "block drop out quick {family} proto {{ tcp, udp }} from any to any port 53"
@@ -47,8 +52,8 @@ pub fn ruleset(policy: &FirewallPolicy, tunnel: &str, allowed: &[String]) -> Str
                 .map(|i| format!("pass out quick on {i} proto {{ tcp, udp }} from any to any port 53")),
         );
         let (v4, v6): (Vec<IpAddr>, Vec<IpAddr>) = servers.iter().partition(|ip| ip.is_ipv4());
-        dns_rules(&mut rules, "inet", &v4);
-        dns_rules(&mut rules, "inet6", &v6);
+        dns_rules(&mut rules, "inet", &v4, policy, tunnel);
+        dns_rules(&mut rules, "inet6", &v6, policy, tunnel);
     }
     if policy.kill_switch {
         rules.push(format!("pass out quick on {tunnel} all"));
@@ -107,13 +112,20 @@ mod tests {
         assert!(r.contains("pass out quick on utun5 all") && r.contains("pass out quick on en7 all"));
         assert!(r.contains("pass out quick inet proto udp from any to 203.0.113.10 port 51820"));
         assert!(r.contains("pass out quick inet6 proto udp from any to 2001:db8::1 port 443"));
-        assert!(r.contains("pass out quick inet proto { tcp, udp } from any to { 10.0.0.1 } port 53"));
+        // Only through the tunnel, also while it is being rebuilt.
+        assert!(
+            r.contains("pass out quick on utun5 inet proto { tcp, udp } from any to { 10.0.0.1 } port 53")
+        );
+        assert!(!r.contains("pass out quick inet proto { tcp, udp }"));
         // DNS rules come before the tunnel pass, so DNS can't escape to another server even through it.
         let block_dns = lines
             .iter()
             .position(|l| l.starts_with("block drop out quick inet proto"))
             .unwrap();
-        let tunnel = lines.iter().position(|l| l.contains("on utun5")).unwrap();
+        let tunnel = lines
+            .iter()
+            .position(|l| *l == "pass out quick on utun5 all")
+            .unwrap();
         assert!(block_dns < tunnel);
         // The allowed adapter's DNS passes before the DNS block.
         let allowed_dns = lines
@@ -124,6 +136,19 @@ mod tests {
         // Without IPv6 servers, all DNS over IPv6 is blocked.
         assert!(r.contains("block drop out quick inet6 proto { tcp, udp } from any to any port 53"));
         assert!(!r.contains("inet6 proto { tcp, udp } from any to {"));
+    }
+
+    #[test]
+    fn a_dns_server_of_the_allowed_local_network_is_reachable() {
+        let p = FirewallPolicy {
+            kill_switch: true,
+            dns_servers: Some(vec!["10.0.0.1".parse().unwrap(), "192.168.1.1".parse().unwrap()]),
+            allowed_networks: vec!["192.168.0.0/16".parse().unwrap()],
+            ..Default::default()
+        };
+        let r = ruleset(&p, "utun5", &[]);
+        assert!(r.contains("on utun5 inet proto { tcp, udp } from any to { 10.0.0.1 } port 53"));
+        assert!(r.contains("pass out quick inet proto { tcp, udp } from any to { 192.168.1.1 } port 53"));
     }
 
     #[test]

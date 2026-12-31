@@ -6,7 +6,8 @@
 //!
 //! Weights within the sublayer (highest wins):
 //! - 15 permit loopback
-//! - 14 permit DNS (port 53) to the tunnel's servers, and over allowed adapters
+//! - 14 permit DNS (port 53) to the tunnel's servers (with the kill switch, only through the
+//!   tunnel), and over allowed adapters
 //! - 13 block all other DNS
 //! - 12 permit the tunnel, allowed adapters, endpoints, local networks (allow LAN), DHCP and NDP
 //! -  0 block everything (kill switch only)
@@ -28,7 +29,7 @@ use windows_sys::core::GUID;
 /// OxiWG's own sublayer.
 const SUBLAYER: GUID = GUID::from_u128(0x6f786977_672d_4677_7000_000000000001);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Cond {
     Loopback,
     LocalInterface(u64),
@@ -100,12 +101,16 @@ fn rules(policy: &FirewallPolicy) -> Vec<Rule> {
         for ip in servers {
             let family = if ip.is_ipv4() { Family::V4 } else { Family::V6 };
             for proto in [IPPROTO_UDP, IPPROTO_TCP] {
+                let mut conds = vec![Cond::Protocol(proto), Cond::RemotePort(53), Cond::RemoteAddr(*ip)];
+                if policy.only_through_tunnel(*ip) {
+                    conds.push(Cond::LocalInterface(policy.tunnel_interface));
+                }
                 out.push(Rule {
                     family,
                     inbound: false,
                     weight: 14,
                     permit: true,
-                    conds: vec![Cond::Protocol(proto), Cond::RemotePort(53), Cond::RemoteAddr(*ip)],
+                    conds,
                 });
             }
         }
@@ -548,5 +553,42 @@ impl Firewall for WfpFirewall {
 impl Drop for WfpFirewall {
     fn drop(&mut self) {
         let _ = self.disable();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dns_permits(policy: &FirewallPolicy) -> Vec<Rule> {
+        let mut permits = rules(policy);
+        permits.retain(|r| r.permit && r.conds.iter().any(|c| matches!(c, Cond::RemoteAddr(_))));
+        permits.retain(|r| r.conds.contains(&Cond::RemotePort(53)));
+        permits
+    }
+
+    #[test]
+    fn with_the_kill_switch_dns_only_goes_through_the_tunnel() {
+        let mut policy = FirewallPolicy {
+            kill_switch: true,
+            tunnel_interface: 9,
+            dns_servers: Some(vec![
+                "1.1.1.1".parse().unwrap(),
+                "2606:4700::1111".parse().unwrap(),
+            ]),
+            ..Default::default()
+        };
+        let through = |r: &Rule| r.conds.contains(&Cond::LocalInterface(9));
+        let permits = dns_permits(&policy);
+        assert_eq!(permits.len(), 4);
+        assert!(permits.iter().all(through));
+        // Without it, a server outside the tunnel is still allowed.
+        policy.kill_switch = false;
+        assert!(!dns_permits(&policy).iter().any(through));
+        // One of the local network, with "allow LAN".
+        policy.kill_switch = true;
+        policy.dns_servers = Some(vec!["192.168.1.1".parse().unwrap()]);
+        policy.allowed_networks = vec!["192.168.0.0/16".parse().unwrap()];
+        assert!(!dns_permits(&policy).iter().any(through));
     }
 }

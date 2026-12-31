@@ -51,6 +51,25 @@ fn list(value: &str) -> impl Iterator<Item = &str> {
     value.split(',').map(str::trim).filter(|s| !s.is_empty())
 }
 
+/// Whether `item` can be a search domain. What can't is a mistake, like `1.1.1.300`: taken as a
+/// domain, the tunnel would go up without that DNS server and nobody would know. It also keeps
+/// what goes to the system's tools from looking like one of their options.
+fn is_domain(item: &str) -> bool {
+    // systemd-resolved: a domain only for choosing the server.
+    let name = item.strip_prefix('~').unwrap_or(item);
+    if name == "." {
+        return true;
+    }
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let label = |l: &str| {
+        // Other alphabets are written like this in some systems.
+        let valid = |c: char| c.is_alphanumeric() || c == '-' || c == '_';
+        !l.is_empty() && l.chars().all(valid) && !l.starts_with('-')
+    };
+    let last = name.rsplit('.').next().unwrap_or_default();
+    name.split('.').all(label) && !last.chars().all(|c| c.is_ascii_digit())
+}
+
 fn parse_num<T: FromStr>(key: &str, value: &str) -> Result<T, ConfigError> {
     value.parse().map_err(|_| invalid(key, value))
 }
@@ -83,7 +102,8 @@ impl InterfaceBuilder {
                 for item in list(value) {
                     match item.parse() {
                         Ok(ip) => self.dns.servers.push(ip),
-                        Err(_) => self.dns.search_domains.push(item.to_owned()),
+                        Err(_) if is_domain(item) => self.dns.search_domains.push(item.to_owned()),
+                        Err(_) => return Err(invalid(key, item)),
                     }
                 }
             }

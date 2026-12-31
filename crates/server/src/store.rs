@@ -371,7 +371,7 @@ pub fn utc_date(secs: u64) -> String {
 pub(crate) fn date_secs(date: &str) -> Option<u64> {
     let mut parts = date.splitn(3, '-').map(|p| p.parse::<u64>().ok());
     let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) {
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
     // The inverse of `utc_date`.
@@ -416,6 +416,7 @@ mod tests {
             "27-01-01",
             "2027-01-00",
             "x-y-z",
+            "2027-01-18446744073709551615",
             "2027-01-99999999999999999999",
         ] {
             assert_eq!(date_secs(bad), None, "{bad}");

@@ -505,7 +505,7 @@ fn hide_user_folders(text: &str) -> String {
     loop {
         let found = ["Users", "users", "home"]
             .iter()
-            .filter_map(|m| rest.find(m).map(|i| (i, m.len())))
+            .flat_map(|m| rest.match_indices(m).map(|(i, m)| (i, m.len())))
             .filter(|&(i, len)| {
                 let before = rest[..i].chars().next_back();
                 let after = rest[i + len..].chars().next();
@@ -785,6 +785,11 @@ mod tests {
             r#"{"f":"C:\\Users\\<user>\\.cargo\\x.rs"} C:\Users\<user>\a /home/<user>/b"#
         );
         assert_eq!(hide_user_folders("Users of /home"), "Users of /home");
+        // The word on its own doesn't stop the search.
+        assert_eq!(
+            hide_user_folders("home router, Users: /home/alice/a"),
+            "home router, Users: /home/<user>/a"
+        );
         assert_eq!(
             replace_word_ci("Host Name: WONDERLAND, wonderlands", "Wonderland", "<host>"),
             "Host Name: <host>, wonderlands"
