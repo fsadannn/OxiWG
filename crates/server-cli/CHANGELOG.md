@@ -3,6 +3,13 @@
 What changes for people who use `oxiwg-server`, newest version first. The client has
 [its own](../../CHANGELOG.md).
 
+## [0.4.0]
+
+- **Warnings** about devices that haven't connected in 60 days and keys that are a year old, in `list` and
+  in the panel. Change the days with `setup --warn-unused` and `--warn-keys`, or turn them off. See the
+  [guide](https://github.com/fsadannn/OxiWG/blob/main/docs/server.md#unused-devices-and-old-keys).
+- `list` and the panel remember when each device was last seen after a restart of the server.
+
 ## [0.3.0]
 
 - **New keys without cutting the device.** `oxiwg-server rotate <device> --keep-old`, and _New keys_ in the

@@ -15,6 +15,7 @@ mod addresses;
 mod admin;
 mod document;
 mod error;
+mod history;
 mod live;
 mod settings;
 mod store;

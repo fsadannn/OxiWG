@@ -1,7 +1,7 @@
 //! What the page asks for. Every change answers with the new state.
 
 use std::net::IpAddr;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use oxiwg_server::{Admin, Applied, Details, Device, Error, Plan, Settings, Status};
 use serde::Deserialize;
@@ -9,9 +9,6 @@ use serde_json::{Value, json};
 
 use crate::http::Response;
 use crate::qr;
-
-/// Same as in the `list` command: WireGuard renews sessions every two minutes.
-const CONNECTED: Duration = Duration::from_secs(180);
 
 /// Fields each action needs; the others stay empty.
 #[derive(Deserialize, Default)]
@@ -152,7 +149,7 @@ fn state(admin: &Admin, ssh: Option<IpAddr>) -> Result<Value, Error> {
 }
 
 fn device(d: &Device, ssh: Option<IpAddr>, now: SystemTime) -> Value {
-    let seen = d.last_seen().map(|t| now.duration_since(t).unwrap_or_default());
+    let seen = d.seen.map(|t| now.duration_since(t).unwrap_or_default());
     let live = d.live.as_ref();
     let has = |ip: &IpAddr| d.allowed_ips.iter().any(|n| n.prefix_len() > 0 && n.contains(ip));
     json!({
@@ -172,13 +169,15 @@ fn device(d: &Device, ssh: Option<IpAddr>, now: SystemTime) -> Value {
             Status::NotRunning => "not-running",
             Status::OnlyRunning => "only-running",
         },
-        "connected": seen.is_some_and(|s| s < CONNECTED),
+        "connected": d.is_connected(now),
         "seen": seen.map(|s| s.as_secs()),
         "endpoint": live.and_then(|l| l.endpoint.clone()),
         // As the device sees it.
         "down": live.map_or(0, |l| l.sent),
         "up": live.map_or(0, |l| l.received),
         "keysSince": d.keys_since,
+        "unused": d.unused,
+        "oldKeys": d.old_keys,
         "newKeys": d.new_keys,
         "presharedKey": d.has_preshared_key,
         "thisSession": ssh.as_ref().is_some_and(has),
@@ -188,6 +187,7 @@ fn device(d: &Device, ssh: Option<IpAddr>, now: SystemTime) -> Value {
 /// As text, the way [`Settings::set`] reads them.
 fn settings(s: &Settings) -> Value {
     let list = |items: Vec<String>| items.join(", ");
+    let days = |n: u16| if n == 0 { "off".to_owned() } else { n.to_string() };
     json!({
         "endpoint": s.endpoint.as_ref().map(ToString::to_string),
         "dns": if s.dns.is_empty() {
@@ -197,6 +197,8 @@ fn settings(s: &Settings) -> Value {
         },
         "allowed-ips": list(s.allowed_ips.iter().map(ToString::to_string).collect()),
         "mtu": s.mtu.map_or("auto".to_owned(), |m| m.to_string()),
+        "warn-unused": days(s.warn_unused),
+        "warn-keys": days(s.warn_keys),
         "keepalive": if s.keepalive == 0 { "off".to_owned() } else { s.keepalive.to_string() },
     })
 }

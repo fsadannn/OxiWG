@@ -17,7 +17,7 @@ It has its own versions, apart from the OxiWG client: on the
 for ARM, [build it](DEVELOPMENT.md#server-tool-cargo-xtask-dist-server)):
 
 ```sh
-curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.3.0/oxiwg-server-linux-x64.tar.gz
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.4.0/oxiwg-server-linux-x64.tar.gz
 tar -xzf oxiwg-server-linux-x64.tar.gz
 sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 ```
@@ -38,7 +38,7 @@ sudo oxiwg-server backup original
 `list` changes nothing: it shows the devices you already have. Their names come from your comments; give
 them others with `rename`. `setup` saves what the `.conf` doesn't say: the server's public name or address,
 which goes into each new device's configuration. It uses the server's `ListenPort` unless you add another
-port. Alone, `setup` shows what new devices get, and these options change it:
+port. Alone, `setup` shows what new devices get and when to warn, and these options change it:
 
 | Option          | Default           |                                                  |
 | --------------- | ----------------- | ------------------------------------------------ |
@@ -46,6 +46,8 @@ port. Alone, `setup` shows what new devices get, and these options change it:
 | `--allowed-ips` | `0.0.0.0/0, ::/0` | What goes through the VPN; everything by default |
 | `--mtu`         | `auto`            |                                                  |
 | `--keepalive`   | `25`              | Seconds, or `off`                                |
+| `--warn-unused` | `60`              | Days without connecting, or `off`                |
+| `--warn-keys`   | `365`             | Age of the keys in days, or `off`                |
 
 If you want to practice first, copy the `.conf` to another folder and add `--config-dir <folder>` to any
 command: it never touches the running VPN. `--dry-run` shows what a command would do.
@@ -130,6 +132,17 @@ sudo oxiwg-server pause --person Caro           # also resume and remove
 - The date is the last day the device can connect, in UTC. After it, the device is paused, not removed: to
   let it in again, give it another date (or `never`) and `resume` it.
 - If you `undo` a pause because of the date, the device stays in until you change its date.
+
+### Unused devices and old keys
+
+`list` and the panel mark the devices that haven't connected in 60 days and the ones whose keys are over a
+year old. They are only warnings: nothing is changed. A device nobody uses still has keys that open the VPN,
+so pause it or remove it; old keys can be changed with `rotate <device> --keep-old`.
+
+WireGuard forgets when it saw each device every time it starts, so the tool writes it down when you use it
+(in `/var/lib/oxiwg-server`, only the times). If the server restarts and you hadn't used the tool for over a
+week, it can't know what it missed and starts counting again. For keys you made by hand, it counts from the
+first time it saw them.
 
 ### What runs on its own
 

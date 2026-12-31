@@ -156,7 +156,7 @@ fn does_the_same_as_the_commands() {
     assert_eq!(p.call("POST", "add", &json!({ "name": "celu" })).0, 400);
     p.ok(
         "settings",
-        json!({ "settings": [["endpoint", "vpn.example.com"], ["dns", "none"]] }),
+        json!({ "settings": [["endpoint", "vpn.example.com"], ["dns", "none"], ["warn-unused", "off"]] }),
     );
     let (status, e) = p.call("POST", "settings", &json!({ "settings": [["mtu", "x"]] }));
     assert_eq!(status, 400, "{e}");

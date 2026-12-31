@@ -13,6 +13,8 @@ const WITH_VALUE: &[&str] = &[
     "--save-config",
     "--port",
     "--person",
+    "--warn-unused",
+    "--warn-keys",
     "--expires",
 ];
 const FLAGS: &[&str] = &[

@@ -1,7 +1,7 @@
 use std::fmt;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ipnet::IpNet;
 use oxiwg_config::{DnsSetting, Endpoint, InterfaceConfig, Key, PeerConfig, PrivateKey, TunnelConfig};
@@ -10,6 +10,7 @@ use zeroize::Zeroizing;
 use crate::addresses;
 use crate::document::{Document, Peer};
 use crate::error::{Error, Result};
+use crate::history::History;
 use crate::live::{Live, LivePeer, PeerSpec, Step, WgTools};
 use crate::settings::Settings;
 use crate::store::{self, Backup, Change, Store, utc_date};
@@ -99,6 +100,12 @@ pub struct Device {
     /// `None` for a peer that is only on the running interface.
     pub has_preshared_key: Option<bool>,
     pub status: Status,
+    /// Last time it was seen, also before the interface started.
+    pub seen: Option<SystemTime>,
+    /// Days without connecting, if they are enough for a warning.
+    pub unused: Option<u64>,
+    /// Age of its keys in days, at least, if it is enough for a warning.
+    pub old_keys: Option<u64>,
     pub live: Option<LivePeer>,
 }
 
@@ -250,6 +257,10 @@ impl Admin {
         let doc = Document::parse(&store::read(&self.conf)?)?;
         let live = self.live_peers()?;
         let up = self.live.as_ref().map(|_| live.is_some());
+        let history = self.look(&doc, live.as_deref());
+        let settings = self.settings()?;
+        let now = store::now();
+        let warn = |days: u64, from: u16| Some(days).filter(|d| from > 0 && *d >= u64::from(from));
         let mut rest = live.clone().unwrap_or_default();
         rest.retain(|l| {
             !doc.peers
@@ -268,6 +279,13 @@ impl Admin {
                     (false, None) if live.is_some() => Status::NotRunning,
                     (false, _) => Status::Active,
                 };
+                let key = p.public_key.to_string();
+                let active = status == Status::Active;
+                let key_days = p.keys_since.as_deref().and_then(store::date_secs);
+                let key_days = match key_days {
+                    Some(made) => now.saturating_sub(made) / 86_400,
+                    None => history.known_days(&key, now),
+                };
                 Device {
                     name: p.name.clone(),
                     person: p.person.clone(),
@@ -279,6 +297,9 @@ impl Admin {
                     new_keys: new_keys(&doc, p).map(|n| n.keys_since.clone().unwrap_or_default()),
                     has_preshared_key: Some(p.preshared_key.is_some()),
                     status,
+                    seen: history.seen(&key),
+                    unused: warn(history.unused_days(&key, now), settings.warn_unused).filter(|_| active),
+                    old_keys: warn(key_days, settings.warn_keys).filter(|_| active),
                     live: live_peer,
                 }
             })
@@ -294,6 +315,9 @@ impl Admin {
             new_keys: None,
             has_preshared_key: None,
             status: Status::OnlyRunning,
+            seen: l.last_handshake,
+            unused: None,
+            old_keys: None,
             live: Some(l),
         }));
         Ok(Overview {
@@ -309,6 +333,27 @@ impl Admin {
             addresses: doc.interface.addresses,
             devices,
         })
+    }
+
+    /// Writes down which devices have been seen, before the interface stops and forgets it.
+    pub fn remember(&self) -> Result<()> {
+        let doc = Document::parse(&store::read(&self.conf)?)?;
+        self.look(&doc, self.live_peers()?.as_deref());
+        Ok(())
+    }
+
+    fn look(&self, doc: &Document, live: Option<&[LivePeer]>) -> History {
+        let store = self.store();
+        let mut history = store.history();
+        if let (Some(live), Some(peers)) = (&self.live, live) {
+            let keys = devices(doc).map(|p| (p.public_key.to_string(), p.paused));
+            let run = live.run(&self.interface);
+            if history.look(store::now(), &run, peers, &keys.collect::<Vec<_>>()) {
+                // Not a reason to fail: it is only for warnings.
+                let _ = store.save_history(&history);
+            }
+        }
+        history
     }
 
     /// The file, ready to be changed.
@@ -675,6 +720,8 @@ impl Admin {
             )));
         }
         let up = self.live_peers()?.is_some();
+        // The interface forgets when it saw a device that is paused or gets other keys.
+        let _ = self.remember();
         // Before touching anything, so there is always a way back.
         let change = Change {
             time: store::now(),
@@ -1144,8 +1191,11 @@ fn find_interface(dir: &Path, asked: Option<&str>) -> Result<String> {
 }
 
 impl Device {
-    pub fn last_seen(&self) -> Option<SystemTime> {
-        self.live.as_ref()?.last_handshake
+    pub fn is_connected(&self, now: SystemTime) -> bool {
+        // WireGuard renews the session every two minutes while there is traffic.
+        const CONNECTED: Duration = Duration::from_secs(180);
+        let last = self.live.as_ref().and_then(|l| l.last_handshake);
+        last.is_some_and(|t| now.duration_since(t).unwrap_or_default() < CONNECTED)
     }
 }
 

@@ -17,6 +17,10 @@ pub struct Settings {
     pub mtu: Option<u16>,
     /// Seconds between keepalives; 0 turns them off.
     pub keepalive: u16,
+    /// Days without connecting after which a device gets a warning; 0 turns it off.
+    pub warn_unused: u16,
+    /// Age in days at which a device's keys get a warning; 0 turns it off.
+    pub warn_keys: u16,
 }
 
 impl Default for Settings {
@@ -28,13 +32,15 @@ impl Default for Settings {
             allowed_ips: ["0.0.0.0/0", "::/0"].map(|n| n.parse().expect("valid")).to_vec(),
             mtu: None,
             keepalive: 25,
+            warn_unused: 60,
+            warn_keys: 365,
         }
     }
 }
 
 impl Settings {
-    /// Changes a setting from text, as people write it: `endpoint`, `dns`, `allowed-ips`, `mtu`
-    /// or `keepalive`.
+    /// Changes a setting from text, as people write it: `endpoint`, `dns`, `allowed-ips`, `mtu`,
+    /// `keepalive`, `warn-unused` or `warn-keys`.
     pub fn set(&mut self, name: &str, value: &str) -> Result<(), String> {
         let value = value.trim();
         match name {
@@ -58,9 +64,22 @@ impl Settings {
                     .parse()
                     .map_err(|_| "keepalive is a number of seconds, or off")?;
             }
+            "warn-unused" => self.warn_unused = days(name, value)?,
+            "warn-keys" => self.warn_keys = days(name, value)?,
             _ => return Err(format!("there is no setting `{name}`")),
         }
         Ok(())
+    }
+}
+
+fn days(name: &str, value: &str) -> Result<u16, String> {
+    match value {
+        "off" => Ok(0),
+        _ => value
+            .strip_suffix('d')
+            .unwrap_or(value)
+            .parse()
+            .map_err(|_| format!("{name} is a number of days, or off")),
     }
 }
 
