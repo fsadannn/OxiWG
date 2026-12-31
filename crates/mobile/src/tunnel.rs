@@ -165,12 +165,17 @@ impl Shared {
             live.past_rx += rx;
             live.past_tx += tx;
             live.past_handshake = stats.last_handshake().max(live.past_handshake);
+            let before = engine_threads();
             // Before the new one starts: both would read from the same device, and a fixed
             // ListenPort can only be bound once.
-            for (name, ms) in engine_threads() {
-                *live.past_cpu.entry(name).or_default() += ms;
-            }
             old.stop();
+            // Only the threads that ended with it. The monitor and the app's own go on, and still
+            // report all their time.
+            let after = engine_threads();
+            for (name, ms) in before {
+                let ended = ms.saturating_sub(after.get(&name).copied().unwrap_or(0));
+                *live.past_cpu.entry(name).or_default() += ended;
+            }
         }
         // Stopping woke the device's reader for good; it has to wait again.
         self.device.resume();
