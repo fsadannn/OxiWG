@@ -140,9 +140,9 @@ dropping, so programs fall back to IPv4 at once. If that is all the firewall has
 
 ### The Android app
 
-`mobile/` is a Flutter app. For now it is a **bare test build**, to measure the engine's speed and battery
-use on real phones before the real screens: one tunnel, imported from a `.conf`, with traffic, handshake
-and a report to save. Packets never leave Rust:
+`mobile/` is a Flutter app: tunnels added from a QR code or a `.conf`, connecting, traffic and what to do
+when something fails. It is still a **test build**, with a detailed log and a report to save. Packets
+never leave Rust:
 
 ```
  Flutter (lib/)  ── MethodChannel ──  MainActivity.kt
@@ -153,6 +153,12 @@ and a report to save. Packets never leave Rust:
 - `TunnelService` creates the TUN with Android's `VpnService.Builder` and hands its descriptor to Rust. It
   runs in the foreground without Flutter, so the tunnel stays up with the window closed. Android's
   _Always-on VPN_ and the restart after being killed go through the same start.
+- **Window.** `Model` (`lib/model.dart`) asks for the status every second, only while the window is
+  visible, and every page draws from it. Android's side answers what it knows; the words are in Dart.
+- **Changing over** to another tunnel while connected keeps the old engine until the new TUN exists, so
+  nothing goes around the VPN in between.
+- **QR codes.** `QrScanner.kt` shows the camera with CameraX and decodes with ZXing, on the phone. A
+  tunnel's code has its private key: no picture is saved, and a code that isn't a tunnel is never shown.
 - `oxiwg-mobile` has nothing of Android: what only the app can do (keep the socket out of the VPN, look a
   name up outside it) is its `Host` trait. An iOS app would implement it and handle the `utun` header.
 - **Networks.** When the phone moves to another network, the engine is rebuilt on the same TUN: new
@@ -174,7 +180,7 @@ and a report to save. Packets never leave Rust:
   and network changes. After connecting it also pings the tunnel's DNS server (or 1.1.1.1) with small and
   full packets, alone and three at once. _Save report_ writes all of it where the user chooses; the
   log is never sent anywhere. This much detail is for the test builds.
-- The `.conf` is in the app's private `no_backup` folder, not encrypted further yet.
+- Each tunnel is a `name.conf` in the app's private `no_backup` folder, not encrypted further yet.
 
 Building needs [Flutter](https://docs.flutter.dev/get-started/install), the Android SDK and NDK (Flutter
 says which version if it's missing), and the Rust target. Gradle builds the Rust part by itself:

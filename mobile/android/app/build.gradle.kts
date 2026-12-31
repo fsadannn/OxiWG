@@ -31,7 +31,7 @@ android {
     }
 
     defaultConfig {
-        // ".test" while there is only the engine test build: it is signed with a throwaway key,
+        // ".test" while these are test builds: they are signed with a throwaway key,
         // and the real app has to be installable next to it with its own.
         applicationId = "io.github.fsadannn.oxiwg.test"
         // Android 8: foreground services and notification channels as the app uses them.
@@ -72,6 +72,13 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    // Decodes QR codes. Google's ML Kit would report its use to Google.
+    implementation("com.google.zxing:core:3.6.0")
 }
 
 /** Builds crates/android for each architecture, laid out as Android expects its libraries. */

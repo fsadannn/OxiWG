@@ -3,6 +3,9 @@ package io.github.fsadannn.oxiwg
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -19,6 +22,7 @@ import java.util.Locale
 /** The window. Everything it shows, it asks [TunnelService] and the engine for. */
 class MainActivity : FlutterActivity() {
     private lateinit var store: TunnelStore
+    private var scanner: QrScanner? = null
 
     /** What [saveReport] writes before the log. */
     private var report = ""
@@ -30,6 +34,7 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         TestLog.open(this)
         store = TunnelStore(this)
+        scanner = QrScanner(this, flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "oxiwg").setMethodCallHandler { call, result ->
             try {
                 handle(call, result)
@@ -39,13 +44,60 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        scanner?.dispose()
+        scanner = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == QrScanner.PERMISSION) {
+            scanner?.onPermission(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+        }
+    }
+
     private fun handle(
         call: MethodCall,
         result: MethodChannel.Result,
     ) {
         when (call.method) {
             "status" -> result.success(status())
+            "tunnels" -> result.success(tunnels())
+            "describe" -> result.success(Engine.describe(call.arguments as String))
             "save" -> {
+                val name = call.argument<String>("name")!!
+                store.add(name, call.argument<String>("conf")!!)
+                // It would be odd to change over to it with another one running.
+                if (TunnelService.state == "disconnected") store.selected = name
+                result.success(null)
+            }
+            "select" -> {
+                store.selected = call.arguments as String
+                if (TunnelService.state != "disconnected") TunnelService.connect(this)
+                result.success(null)
+            }
+            "rename" -> {
+                val (from, to) = call.argument<String>("from")!! to call.argument<String>("to")!!
+                store.rename(from, to)
+                TunnelService.renamed(from, to)
+                result.success(null)
+            }
+            "remove" -> {
+                val name = call.arguments as String
+                if (TunnelService.state != "disconnected" && TunnelService.tunnel == name) TunnelService.disconnect(this)
+                store.remove(name)
+                result.success(null)
+            }
+            "retry" -> {
+                Engine.networkChanged()
+                result.success(null)
+            }
+            "report" -> {
                 report = call.arguments as String
                 val name = "oxiwg-" + SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".txt"
                 val where =
@@ -55,13 +107,13 @@ class MainActivity : FlutterActivity() {
                         .putExtra(Intent.EXTRA_TITLE, name)
                 ask(where, SAVE_REPORT, result)
             }
-            "import" -> {
+            "open" -> {
                 val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                 ask(pick, PICK_FILE, result)
             }
             "connect" -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFICATIONS)
                 }
                 val question = VpnService.prepare(this)
                 if (question != null) {
@@ -81,14 +133,36 @@ class MainActivity : FlutterActivity() {
 
     private fun status(): Map<String, Any?> {
         val engine = Engine.status()?.let(::JSONObject)
+        val state = TunnelService.state
+        val active = state != "disconnected"
         return mapOf(
-            "tunnel" to store.name,
-            "state" to TunnelService.state,
+            "tunnel" to (TunnelService.tunnel.takeIf { active } ?: store.selected),
+            "state" to state,
             "error" to TunnelService.error,
+            "revoked" to TunnelService.revoked,
+            "otherVpn" to (!active && TunnelService.revoked && otherVpn()),
+            "offline" to (active && TunnelService.offline),
+            "move" to TunnelService.move?.toMap(),
             "phone" to Measurement.phone(),
             "handshakeAge" to engine?.takeUnless { it.isNull("handshakeAge") }?.getLong("handshakeAge"),
             "measurement" to TunnelService.measurement?.toMap(),
         )
+    }
+
+    private fun tunnels(): List<Map<String, Any?>> =
+        store.names.map {
+            mapOf(
+                "name" to it,
+                "profile" to Engine.describe(store.load(it)),
+                "lastConnected" to store.lastConnected(it),
+            )
+        }
+
+    /** Whether some app has a VPN connected. Only asked while ours isn't. */
+    private fun otherVpn(): Boolean {
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        val capabilities = connectivity.getNetworkCapabilities(connectivity.activeNetwork)
+        return capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
     }
 
     private fun ask(
@@ -111,15 +185,21 @@ class MainActivity : FlutterActivity() {
         val result = waiting ?: return
         waiting = null
         try {
+            val file = data?.data?.takeIf { resultCode == Activity.RESULT_OK }
             when (requestCode) {
-                PICK_FILE -> data?.data?.takeIf { resultCode == Activity.RESULT_OK }?.let(::import)
-                SAVE_REPORT -> data?.data?.takeIf { resultCode == Activity.RESULT_OK }?.let(::saveReport)
-                ALLOW_VPN -> {
-                    check(resultCode == Activity.RESULT_OK) { "Android needs your permission to create the VPN" }
-                    TunnelService.connect(this)
+                PICK_FILE -> result.success(file?.let(::read))
+                SAVE_REPORT -> {
+                    file?.let(::saveReport)
+                    result.success(null)
                 }
+                ALLOW_VPN ->
+                    if (resultCode == Activity.RESULT_OK) {
+                        TunnelService.connect(this)
+                        result.success(null)
+                    } else {
+                        result.error("denied", "Android needs your permission to create the VPN", null)
+                    }
             }
-            result.success(null)
         } catch (e: Exception) {
             result.error("failed", e.message ?: e.toString(), null)
         }
@@ -135,7 +215,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun import(file: Uri) {
+    private fun read(file: Uri): Map<String, String> {
         val text =
             contentResolver.openInputStream(file)?.use { stream ->
                 val bytes = ByteArray(MAX_CONF)
@@ -152,10 +232,13 @@ class MainActivity : FlutterActivity() {
             contentResolver.query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             }
-        store.save(name?.removeSuffix(".conf") ?: "Tunnel", text)
+        return mapOf("name" to TunnelStore.cleanName(name.orEmpty()), "conf" to text)
     }
 
     private companion object {
+        /** A permission; the scanner has another one. */
+        const val NOTIFICATIONS = 0
+
         const val PICK_FILE = 1
         const val ALLOW_VPN = 2
         const val SAVE_REPORT = 3

@@ -1,4 +1,4 @@
-use oxiwg_config::TunnelConfig;
+use oxiwg_config::{PeerConfig, TunnelConfig};
 use serde::Serialize;
 
 /// MTU without one in the `.conf`: the least IPv6 allows, and what WireGuard's Android app
@@ -6,7 +6,8 @@ use serde::Serialize;
 /// running tunnel, so the desktop's 1420 isn't safe here.
 pub const DEFAULT_MTU: u16 = 1280;
 
-/// What the app needs from a `.conf` to set the system's VPN up. Has no keys.
+/// What the app needs from a `.conf`: to set the system's VPN up, and to show the tunnel. The
+/// only keys in it are the peers' public ones.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -16,11 +17,39 @@ pub struct Profile {
     pub routes: Vec<String>,
     pub dns: Vec<String>,
     pub search_domains: Vec<String>,
-    pub endpoints: Vec<String>,
     pub mtu: u16,
+    /// Whether the `.conf` doesn't say which MTU to use.
+    pub default_mtu: bool,
     /// Whether an address family the tunnel doesn't carry has to be blocked (IPv6, when it
     /// carries all of IPv4) instead of going around it.
     pub block_other_family: bool,
+    /// Whether all the phone's traffic goes through the tunnel.
+    pub all_traffic: bool,
+    pub peers: Vec<Peer>,
+}
+
+/// A peer, as the app shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Peer {
+    pub public_key: String,
+    pub endpoint: Option<String>,
+    pub allowed_ips: Vec<String>,
+    /// Seconds.
+    pub keepalive: Option<u16>,
+    pub has_preshared_key: bool,
+}
+
+impl From<&PeerConfig> for Peer {
+    fn from(p: &PeerConfig) -> Self {
+        Peer {
+            public_key: p.public_key.to_string(),
+            endpoint: p.endpoint.as_ref().map(ToString::to_string),
+            allowed_ips: p.allowed_ips.iter().map(ToString::to_string).collect(),
+            keepalive: p.persistent_keepalive,
+            has_preshared_key: p.preshared_key.is_some(),
+        }
+    }
 }
 
 impl From<&TunnelConfig> for Profile {
@@ -37,14 +66,11 @@ impl From<&TunnelConfig> for Profile {
             routes,
             dns: c.interface.dns.servers.iter().map(ToString::to_string).collect(),
             search_domains: c.interface.dns.search_domains.clone(),
-            endpoints: c
-                .peers
-                .iter()
-                .filter_map(|p| p.endpoint.as_ref())
-                .map(ToString::to_string)
-                .collect(),
             mtu: c.interface.mtu.unwrap_or(DEFAULT_MTU),
+            default_mtu: c.interface.mtu.is_none(),
             block_other_family: c.is_full_tunnel() || c.leaves_ipv6_out(),
+            all_traffic: c.is_full_tunnel() || c.leaves_ipv6_out(),
+            peers: c.peers.iter().map(Peer::from).collect(),
         }
     }
 }
@@ -67,8 +93,13 @@ mod tests {
         assert_eq!(p.routes, ["10.0.0.0/24"]);
         assert_eq!(p.dns, ["1.1.1.1"]);
         assert_eq!(p.search_domains, ["home.lan"]);
-        assert_eq!(p.endpoints, ["vpn.example.com:51820"]);
         assert_eq!(p.mtu, DEFAULT_MTU);
+        assert!(p.default_mtu);
         assert!(!p.block_other_family);
+        assert!(!p.all_traffic);
+        assert_eq!(p.peers.len(), 1);
+        assert_eq!(p.peers[0].endpoint.as_deref(), Some("vpn.example.com:51820"));
+        assert_eq!(p.peers[0].allowed_ips, ["10.0.0.1/24", "10.0.0.0/24"]);
+        assert!(!p.peers[0].has_preshared_key);
     }
 }
