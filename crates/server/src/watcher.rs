@@ -1,5 +1,5 @@
-//! A systemd service that runs `oxiwg-server finish-rotations --wait`. It only exists while a
-//! device has new keys that it hasn't used yet: nothing else of this tool runs on its own.
+//! A systemd service that runs `oxiwg-server watch`. It only exists while a device has new keys
+//! to use or an expiry date: nothing else of this tool runs on its own.
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::live::run;
 use crate::store;
 
-const NAME: &str = "oxiwg-server-rotations@";
+const NAME: &str = "oxiwg-server-watch@";
 
 fn unit(interface: &str) -> String {
     format!("{NAME}{interface}.service")
@@ -19,13 +19,13 @@ pub(crate) fn is_on(interface: &str) -> bool {
 
 fn service(program: &str) -> String {
     format!(
-        "# Written by oxiwg-server, and only enabled while a device waits to connect with new keys.\n\
+        "# Written by oxiwg-server, and only enabled while a device has new keys to use or an expiry date.\n\
          [Unit]\n\
-         Description=Give devices of %i their address when they connect with new keys\n\
+         Description=Switch the devices of %i to their new keys and pause the ones that expire\n\
          After=wg-quick@%i.service\n\
          \n\
          [Service]\n\
-         ExecStart={program} --interface %i finish-rotations --wait\n\
+         ExecStart={program} --interface %i watch\n\
          Restart=on-failure\n\
          RestartSec=10\n\
          NoNewPrivileges=yes\n\

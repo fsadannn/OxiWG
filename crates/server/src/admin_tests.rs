@@ -151,7 +151,7 @@ fn key(s: &str) -> Key {
 #[test]
 fn adds_a_device_that_can_connect() {
     let s = Server::new();
-    let plan = s.admin.plan_add("celu", &[]).unwrap();
+    let plan = s.admin.plan_add("celu", &[], Details::default()).unwrap();
     assert_eq!(s.admin.commit(&plan).unwrap(), Applied::Live);
 
     let client = plan.client.unwrap();
@@ -198,7 +198,7 @@ fn does_not_take_addresses_only_the_interface_knows() {
         .as_mut()
         .unwrap()
         .push(live(Key([3; 32]), &[ip]));
-    let plan = s.admin.plan_add("celu", &[]).unwrap();
+    let plan = s.admin.plan_add("celu", &[], Details::default()).unwrap();
     assert!(plan.client.as_ref().unwrap().text.contains("10.8.0.5/32"));
     s.admin.commit(&plan).unwrap();
     // And the device added by hand with `wg set` is still there.
@@ -216,7 +216,10 @@ fn every_change_can_be_undone() {
         &|| s.admin.plan_rotate("10.8.0.2"),
         &|| s.admin.plan_remove("HIg"),
         &|| s.admin.plan_rename("Ana", "ana-celu"),
-        &|| s.admin.plan_add("x", &["10.8.0.77".parse().unwrap()]),
+        &|| {
+            s.admin
+                .plan_add("x", &["10.8.0.77".parse().unwrap()], Details::default())
+        },
     ];
     assert!(plans[2]().is_err(), "too short for a key");
     for i in [0, 1, 3, 4] {
@@ -284,7 +287,7 @@ fn pausing_frees_the_routes_but_not_the_address() {
     );
     s.admin.commit(&plan).unwrap();
     assert_eq!(s.admin.overview().unwrap().devices[1].status, Status::Paused);
-    let add = s.admin.plan_add("x", &[]).unwrap();
+    let add = s.admin.plan_add("x", &[], Details::default()).unwrap();
     assert!(add.client.unwrap().text.contains("10.8.0.4/32"));
     let plan = s.admin.plan_resume("beto").unwrap();
     assert!(matches!(&plan.steps[0], Step::SetPeer(p) if p.endpoint.is_some()));
@@ -338,7 +341,7 @@ fn save_config_has_to_go_first() {
 fn checks_names() {
     let s = Server::new();
     for bad in ["", " ", "ANA", "a\nPublicKey = x", "10.8.0.9", "--conf"] {
-        assert!(s.admin.plan_add(bad, &[]).is_err(), "{bad:?}");
+        assert!(s.admin.plan_add(bad, &[], Details::default()).is_err(), "{bad:?}");
     }
     assert!(s.admin.plan_rename("ana", "Ana").is_ok());
     assert!(matches!(
@@ -353,7 +356,7 @@ fn needs_the_public_address_once() {
     s.admin.save_settings(&Settings::default()).unwrap();
     assert!(
         s.admin
-            .plan_add("celu", &[])
+            .plan_add("celu", &[], Details::default())
             .unwrap_err()
             .to_string()
             .contains("--endpoint")
@@ -391,7 +394,9 @@ fn keeps_several_backups_and_goes_back_to_any() {
     let (first, keys) = (s.text(), s.live_keys());
     s.admin.save_backup("before-trip").unwrap();
     for name in ["a", "b", "c"] {
-        s.admin.commit(&s.admin.plan_add(name, &[]).unwrap()).unwrap();
+        s.admin
+            .commit(&s.admin.plan_add(name, &[], Details::default()).unwrap())
+            .unwrap();
     }
     let ids: Vec<String> = s.admin.backups().unwrap().into_iter().map(|b| b.id).collect();
     assert_eq!(ids, ["1", "2", "3", "before-trip"]);
@@ -482,22 +487,22 @@ fn old_keys_work_until_the_device_connects_with_the_new_ones() {
     let overview = s.admin.overview().unwrap();
     assert_eq!(overview.devices.len(), 2);
     assert!(overview.devices[1].new_keys.is_some() && overview.devices[0].new_keys.is_none());
-    assert!(!overview.unattended_rotations);
+    assert!(!overview.unattended);
     assert!(s.admin.plan_pause(&new.to_string()).is_err());
 
     // The old keys connecting is no reason to drop them.
     s.connect(key(BETO));
     s.connect(key(ANA));
-    assert!(s.admin.plan_finish_rotations().unwrap().is_none());
-    assert!(!s.admin.rotations_done().unwrap());
+    assert!(s.admin.plan_due().unwrap().is_none());
+    assert!(!s.admin.nothing_due().unwrap());
 
     s.connect(new);
-    let plan = s.admin.plan_finish_rotations().map(Option::unwrap);
+    let plan = s.admin.plan_due().map(Option::unwrap);
     s.make(plan);
     assert_eq!(s.ips(new).unwrap(), ips);
     assert_eq!(s.ips(key(BETO)), None);
-    assert!(s.admin.rotations_done().unwrap() && !s.fake.watching.get());
-    assert!(s.admin.plan_finish_rotations().unwrap().is_none());
+    assert!(s.admin.nothing_due().unwrap() && !s.fake.watching.get());
+    assert!(s.admin.plan_due().unwrap().is_none());
     let doc = Document::parse(&s.text()).unwrap();
     assert_eq!(doc.peers.len(), 2);
     assert_eq!(doc.peers[1].name.as_deref(), Some("Beto"));
@@ -508,7 +513,8 @@ fn old_keys_work_until_the_device_connects_with_the_new_ones() {
     s.make(s.admin.plan_undo(false));
     assert_eq!(s.ips(key(BETO)).unwrap(), ips);
     assert_eq!(s.ips(new).unwrap(), []);
-    assert!(!s.fake.watching.get() && s.admin.overview().unwrap().unattended_rotations);
+    assert!(!s.fake.watching.get() && !s.admin.overview().unwrap().unattended);
+    assert!(s.admin.plan_due().unwrap().is_none() && s.admin.nothing_due().unwrap());
     s.make(s.admin.plan_undo(false));
     assert_eq!(s.text(), before);
 }
@@ -531,7 +537,7 @@ fn new_keys_follow_their_device() {
 
     s.make(s.admin.plan_cancel_rotation("Ana"));
     assert_eq!(s.text(), before);
-    assert!(s.admin.rotations_done().unwrap());
+    assert!(s.admin.nothing_due().unwrap());
     assert!(s.admin.plan_cancel_rotation("Ana").is_err());
 
     // Without keeping the old ones, only the newest work.
@@ -547,4 +553,93 @@ fn new_keys_follow_their_device() {
 
     s.make(s.admin.plan_pause("Beto"));
     assert!(s.admin.plan_rotate_keeping_old("Beto").is_err());
+}
+
+/// As if the day of the device had passed.
+fn let_expire(s: &Server, date: &str) {
+    let text = s.text().replace(date, "2026-01-31");
+    fs::write(s.dir.join("wg0.conf"), text).unwrap();
+}
+
+fn details<'a>(person: &'a str, expires: &'a str) -> Details<'a> {
+    Details {
+        name: None,
+        person: Some(person),
+        expires: Some(expires),
+    }
+}
+
+#[test]
+fn a_device_is_paused_when_it_expires() {
+    let s = Server::new();
+    let before = s.text();
+    s.make(s.admin.plan_edit("Ana", details("", "2999-12-31")));
+    let ana = |s: &Server| s.admin.overview().unwrap().devices[0].clone();
+    assert_eq!(
+        (ana(&s).expires.as_deref(), ana(&s).expired),
+        (Some("2999-12-31"), false)
+    );
+    assert!(s.fake.watching.get() && !s.admin.nothing_due().unwrap());
+    assert!(s.admin.plan_due().unwrap().is_none());
+
+    let_expire(&s, "2999-12-31");
+    let plan = s.make(s.admin.plan_due().map(Option::unwrap));
+    assert_eq!(plan.action, "pause Ana, which expired");
+    assert_eq!((ana(&s).status, ana(&s).expired), (Status::Paused, true));
+    assert_eq!(s.ips(key(ANA)), None);
+    assert!(s.admin.nothing_due().unwrap() && !s.fake.watching.get());
+    assert!(s.admin.plan_resume("Ana").is_err());
+
+    // Whoever brings it back wants it to stay.
+    s.make(s.admin.plan_undo(false));
+    assert_eq!(ana(&s).status, Status::Active);
+    assert!(s.admin.plan_due().unwrap().is_none() && !s.fake.watching.get());
+
+    // Until it gets another date.
+    s.make(s.admin.plan_edit("Ana", details("", "30d")));
+    assert!(s.fake.watching.get() && !ana(&s).expired);
+    s.make(s.admin.plan_edit("Ana", details("", "never")));
+    assert_eq!(s.text(), before);
+
+    for bad in ["2027-02-30", "soon", "0d", "-1d", "2026-01-31"] {
+        assert!(s.admin.plan_edit("Ana", details("", bad)).is_err(), "{bad}");
+    }
+    assert!(s.admin.plan_edit("Ana", Details::default()).is_err());
+    // Not a date: better to say so than to never expire.
+    fs::write(
+        s.dir.join("wg0.conf"),
+        before.replace("[Peer]\n", "[Peer]\n# Expires = 31/1/2027\n"),
+    )
+    .unwrap();
+    assert!(s.admin.overview().is_err());
+}
+
+#[test]
+fn devices_of_a_person_go_together() {
+    let s = Server::new();
+    let plan = s.make(s.admin.plan_add("caro tv", &[], details("Caro", "2999-12-31")));
+    let tv = key_in(&plan);
+    // Written as it was the first time.
+    s.make(s.admin.plan_edit("Beto", details("caro", "never")));
+    let overview = s.admin.overview().unwrap();
+    let people: Vec<_> = overview.devices.iter().map(|d| d.person.as_deref()).collect();
+    assert_eq!(people, [None, Some("Caro"), Some("Caro")]);
+    assert_eq!(overview.devices[2].name.as_deref(), Some("caro tv"));
+
+    let new = key_in(&s.make(s.admin.plan_rotate_keeping_old("caro tv")));
+    s.make(s.admin.plan_pause("Beto"));
+    let plan = s.make(s.admin.plan_pause_person("CARO"));
+    assert_eq!(plan.action, "pause the devices of Caro (caro tv)");
+    assert_eq!(s.live_keys(), [key(ANA)]);
+    assert!(s.admin.plan_pause_person("Caro").is_err());
+
+    // The one that expired stays out.
+    let_expire(&s, "2999-12-31");
+    s.make(s.admin.plan_resume_person("Caro"));
+    assert!(s.ips(key(BETO)).is_some() && s.ips(tv).is_none());
+
+    s.make(s.admin.plan_remove_person("Caro"));
+    assert_eq!(s.live_keys(), [key(ANA)]);
+    assert!(!s.text().contains(&new.to_string()) && !s.text().contains("Caro"));
+    assert!(s.admin.plan_remove_person("Caro").is_err());
 }

@@ -152,10 +152,12 @@ apart from the three programs above. The library has all the logic so that anoth
   the running interface has are never dropped. Routes follow `wg-quick`'s rules, `Table` included.
 - **Rotating without a cut.** WireGuard gives an address to a single peer, so the new keys are a second
   `[Peer]` with `# NewKeysFor = <current key>` and no `AllowedIPs`: it can complete a handshake but gets no
-  traffic, also after `wg-quick` restarts. `Admin::plan_finish_rotations` looks for that handshake and then
-  puts the new keys in the device's own `[Peer]`. `finish-rotations --wait` does it every 2 seconds, in a
-  systemd service (`watcher.rs`) that `commit` starts when there are keys waiting and that disables itself
-  when there are none.
+  traffic, also after `wg-quick` restarts. `Admin::plan_due` looks for that handshake and then
+  puts the new keys in the device's own `[Peer]`.
+- **What happens on its own.** `plan_due` also pauses devices whose `# Expires = …` has passed.
+  `oxiwg-server watch` calls it every 2 seconds, in a systemd service (`watcher.rs`) that `commit` starts
+  when something can become due and that disables itself when nothing can. Undoing one of these changes
+  writes it in `held.json`, so that it doesn't happen again at once.
 - **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
 - Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
 

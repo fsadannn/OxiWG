@@ -126,7 +126,7 @@ const nameOf = (device) => device.name || `(${device.key.slice(0, 8)}…)`;
 function status(device) {
   switch (device.status) {
     case "paused":
-      return ["Paused", "paused"];
+      return [device.expired ? "Expired" : "Paused", "paused"];
     case "not-running":
       return ["Not running yet", "warn"];
     case "only-running":
@@ -154,9 +154,10 @@ function render() {
       button("Turn SaveConfig off", "primary", () => attempt(() => change("stop-saving"))),
     ]);
   }
-  if (state.unattendedRotations) {
+  if (state.unattended) {
     notices.push([
-      "Devices with new keys can't connect until this runs on the server: oxiwg-server finish-rotations --wait",
+      "Nothing is running to switch devices to their new keys and to pause the ones that expire. " +
+        "Leave this running on the server: oxiwg-server watch",
     ]);
   }
   if (!state.settings.endpoint && tab !== "settings") {
@@ -183,7 +184,7 @@ function showNotices(list) {
 }
 
 function devices() {
-  const items = state.devices.map((d) => {
+  const item = (d) => {
     const [text, kind] = status(d);
     const traffic = d.down + d.up > 0 ? `↓ ${bytes(d.down)}  ↑ ${bytes(d.up)}` : "";
     return el(
@@ -209,12 +210,28 @@ function devices() {
         ),
       ),
     );
+  };
+  // By person, in the order of the file; first the ones of nobody.
+  const people = [...new Set([null, ...state.devices.map((d) => d.person)])];
+  const groups = people.map((person) => {
+    const theirs = state.devices.filter((d) => d.person === person);
+    if (theirs.length === 0) return null;
+    return [
+      person !== null &&
+        el(
+          "div",
+          { className: "row person" },
+          el("h2", {}, person),
+          button("Manage", "small", () => personDialog(person)),
+        ),
+      el("ul", { className: "list" }, theirs.map(item)),
+    ];
   });
   const add = button("Add device", "primary", addDialog);
   add.disabled = !state.settings.endpoint || state.savesConfig;
   return [
-    items.length
-      ? el("ul", { className: "list" }, items)
+    state.devices.length
+      ? el("div", { className: "stack" }, groups)
       : el("p", { className: "empty muted" }, "No devices yet. Add the first one."),
     el("div", { className: "bar" }, add),
   ];
@@ -419,6 +436,8 @@ function deviceDialog(key) {
     ["Address", d.ips.join(", ") || "none"],
     d.endpoint && ["Connects from", d.endpoint],
     d.down + d.up > 0 && ["Traffic", `↓ ${bytes(d.down)}  ↑ ${bytes(d.up)}`],
+    d.person !== null && ["Person", d.person],
+    d.expires !== null && [d.expired ? "Expired" : "Expires", `after ${d.expires}`],
     ["Keys made", d.keysSince || "unknown"],
     d.newKeys !== null && ["New keys", `made ${d.newKeys}, not used yet`],
     d.presharedKey !== null && ["Preshared key", d.presharedKey ? "yes" : "no: rotate it to add one"],
@@ -465,8 +484,8 @@ function deviceDialog(key) {
       ? el(
           "div",
           { className: "buttons" },
-          d.status === "paused" ? resume : act("Pause", "", () => pauseDialog(d)),
-          act("Rename", "", () => renameDialog(d)),
+          d.status === "paused" ? (d.expired ? null : resume) : act("Pause", "", () => pauseDialog(d)),
+          act("Edit", "", () => editDialog(d)),
           act("New keys", "", () => rotateDialog(d)),
           act("Remove", "danger", () => removeDialog(d)),
         )
@@ -479,16 +498,52 @@ function deviceDialog(key) {
   );
 }
 
+/** Whose it is and until when, for a new device or one that is there. */
+function detailFields(d = { person: null, expires: null }) {
+  const person = field(d.person || "", "Nobody", "person");
+  person.maxLength = 64;
+  person.setAttribute("list", "people");
+  const people = [...new Set(state.devices.map((d) => d.person).filter(Boolean))];
+  const known = el(
+    "datalist",
+    { id: "people" },
+    people.map((name) => el("option", { value: name })),
+  );
+  // The server's date, which is in UTC.
+  const today = new Date().toISOString().slice(0, 10);
+  const expires = el("input", { type: "date", name: "expires", value: d.expires || "" });
+  if (!d.expired) expires.min = today;
+  const hint = el("p", { className: "muted" }, "On the next day (UTC) it is paused, not removed.");
+  return {
+    person,
+    expires,
+    fields: [
+      el("label", {}, "Person (optional)", person, known),
+      el("label", {}, "Last day it can connect (optional)", expires),
+      hint,
+    ],
+  };
+}
+
 function addDialog() {
   const name = field("", "ana-phone", "name");
   const ip = field("", "Next free one", "ip");
+  const more = detailFields();
   name.required = true;
   name.maxLength = 64;
   ask({
     title: "Add device",
     confirm: "Add",
-    fields: [el("label", {}, "Name", name), el("label", {}, "Address (optional)", ip)],
-    action: async () => clientDialog(await change("add", { name: name.value, ip: ip.value })),
+    fields: [el("label", {}, "Name", name), more.fields, el("label", {}, "Address (optional)", ip)],
+    action: async () =>
+      clientDialog(
+        await change("add", {
+          name: name.value,
+          ip: ip.value,
+          person: more.person.value,
+          expires: more.expires.value,
+        }),
+      ),
   });
 }
 
@@ -502,16 +557,84 @@ function pauseDialog(d) {
   });
 }
 
-function renameDialog(d) {
+function editDialog(d) {
   const name = field(d.name || "", "ana-phone", "name");
+  const more = detailFields(d);
   name.required = true;
   name.maxLength = 64;
   ask({
-    title: `Rename ${nameOf(d)}`,
-    confirm: "Rename",
-    fields: [el("label", {}, "Name", name)],
-    action: async () => void (await change("rename", { device: d.key, name: name.value })),
+    title: `Edit ${nameOf(d)}`,
+    confirm: "Save",
+    fields: [el("label", {}, "Name", name), more.fields],
+    action: async () => {
+      const input = { device: d.key };
+      if (name.value !== d.name) input.name = name.value;
+      if (more.person.value !== (d.person || "")) input.person = more.person.value;
+      if (more.expires.value !== (d.expires || "")) input.expires = more.expires.value;
+      if (Object.keys(input).length === 1) return;
+      await change("edit", input);
+      if (d.expired && input.expires !== undefined)
+        toast(`${nameOf(d)} is still paused: open it to resume it`);
+    },
   });
+}
+
+function personDialog(person) {
+  const theirs = state.devices.filter((d) => d.person === person);
+  const you = theirs.find((d) => d.thisSession);
+  const all = (title, text, confirm, action, danger) => () =>
+    ask({
+      title,
+      text,
+      warning: you && action !== "resume-person" && cutWarning(you),
+      confirm,
+      danger,
+      action: async () => void (await change(action, { person })),
+    });
+  const can = (label, className, possible, onclick) => {
+    const b = button(label, className, onclick);
+    b.disabled = state.savesConfig || !possible;
+    return b;
+  };
+  const names = theirs.map(nameOf).join(", ");
+  openDialog(
+    el("h2", {}, person),
+    el("p", {}, names),
+    el(
+      "div",
+      { className: "buttons" },
+      can(
+        "Pause all",
+        "",
+        theirs.some((d) => d.status !== "paused"),
+        all(
+          `Pause all of ${person}?`,
+          `${names}. They can't connect until you resume them.`,
+          "Pause",
+          "pause-person",
+        ),
+      ),
+      can(
+        "Resume all",
+        "",
+        theirs.some((d) => d.status === "paused" && !d.expired),
+        all(`Resume all of ${person}?`, "The ones that expired stay paused.", "Resume", "resume-person"),
+      ),
+      can(
+        "Remove all",
+        "danger wide",
+        true,
+        all(
+          `Remove all of ${person}?`,
+          `${names}. They won't be able to connect any more. You can undo it from Backups.`,
+          "Remove",
+          "remove-person",
+          true,
+        ),
+      ),
+    ),
+    button("Close", "", () => dialog.close()),
+  );
 }
 
 function rotateDialog(d) {

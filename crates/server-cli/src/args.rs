@@ -12,6 +12,8 @@ const WITH_VALUE: &[&str] = &[
     "--keepalive",
     "--save-config",
     "--port",
+    "--person",
+    "--expires",
 ];
 const FLAGS: &[&str] = &[
     "--conf",
@@ -21,7 +23,7 @@ const FLAGS: &[&str] = &[
     "--force",
     "--keep-old",
     "--cancel",
-    "--wait",
+    "--once",
     "--help",
     "--version",
 ];

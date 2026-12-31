@@ -10,6 +10,10 @@ What changes for people who use `oxiwg-server`, newest version first. The client
   it had and the old keys stop working, all on its own. See the
   [guide](https://github.com/fsadannn/OxiWG/blob/main/docs/server.md#new-keys-without-cutting-the-device).
 - `rotate <device> --cancel` discards new keys that the device hasn't used yet.
+- **People.** Say whose each device is, with `person` or _Edit_ in the panel. They are listed together, and
+  you can pause, resume or remove all of a person's devices at once.
+- **Expiry dates.** A device can have a last day, with `expire` or _Edit_: after it, the device is paused.
+- For these, a small systemd service runs while some device needs it, and turns itself off afterwards.
 
 ## [0.2.0]
 

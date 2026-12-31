@@ -24,7 +24,7 @@ sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 
 It needs `wireguard-tools` and `iproute2`, which a server with `wg-quick` already has. To update it, do
 the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server`,
-`/etc/systemd/system/oxiwg-server-rotations@.service` if it is there and, if you don't want the backups,
+`/etc/systemd/system/oxiwg-server-watch@.service` if it is there and, if you don't want the backups,
 `/var/lib/oxiwg-server`.
 
 ## First steps
@@ -116,10 +116,27 @@ There is no time limit, and a device that only disconnects doesn't lose its old 
 _new keys not used yet_. Whoever gets the new configuration takes the device's place, so send it as you
 would a password.
 
-WireGuard gives each address to a single device, so something has to notice that the new keys are in use. It
-is a small systemd service, `oxiwg-server-rotations@wg0`, that starts with `--keep-old` (also after a
-restart of the server) and turns itself off when no device is waiting. On a server without systemd, leave
-`sudo oxiwg-server finish-rotations --wait` running until the device connects.
+### People and expiry dates
+
+```sh
+sudo oxiwg-server add caro-tv --person Caro --expires 30d
+sudo oxiwg-server person ana-phone Ana          # or none
+sudo oxiwg-server expire ana-phone 2027-01-31   # or 30d, or never
+sudo oxiwg-server pause --person Caro           # also resume and remove
+```
+
+- `list` and the panel group the devices by person, and you can pause, resume or remove all of a person's
+  devices at once.
+- The date is the last day the device can connect, in UTC. After it, the device is paused, not removed: to
+  let it in again, give it another date (or `never`) and `resume` it.
+- If you `undo` a pause because of the date, the device stays in until you change its date.
+
+### What runs on its own
+
+Something has to notice that new keys are in use or that a day has passed. It is a small systemd service,
+`oxiwg-server-watch@wg0`. The tool starts it when a device needs it, it comes back after a restart of the
+server, and it turns itself off when there is nothing left to wait for. On a server without systemd, leave
+`sudo oxiwg-server watch` running.
 
 ## Backups
 

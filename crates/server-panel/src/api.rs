@@ -3,7 +3,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
-use oxiwg_server::{Admin, Applied, Device, Error, Plan, Settings, Status};
+use oxiwg_server::{Admin, Applied, Details, Device, Error, Plan, Settings, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,6 +20,8 @@ struct Input {
     /// Public key of the device.
     device: String,
     name: String,
+    person: Option<String>,
+    expires: Option<String>,
     ip: String,
     backup: String,
     force: bool,
@@ -52,12 +54,18 @@ pub fn respond(admin: &Admin, ssh: Option<IpAddr>, method: &str, action: &str, b
 
 /// `Err(None)` for an action that doesn't exist.
 fn change(admin: &Admin, action: &str, input: &Input) -> Result<Option<Value>, Option<Error>> {
+    let person = input.person.as_deref().unwrap_or_default();
     let plan = match action {
         "add" => {
             let ips = input.ip.split(',').map(str::trim).filter(|s| !s.is_empty());
             let ips: Result<Vec<IpAddr>, _> = ips.map(str::parse).collect();
             let ips = ips.map_err(|_| Error::Refused(format!("`{}` is not an address", input.ip)))?;
-            admin.plan_add(&input.name, &ips)?
+            let details = Details {
+                name: None,
+                person: input.person.as_deref(),
+                expires: input.expires.as_deref(),
+            };
+            admin.plan_add(&input.name, &ips, details)?
         }
         "rotate" if input.keep_old => admin.plan_rotate_keeping_old(&input.device)?,
         "cancel-rotation" => admin.plan_cancel_rotation(&input.device)?,
@@ -65,7 +73,17 @@ fn change(admin: &Admin, action: &str, input: &Input) -> Result<Option<Value>, O
         "pause" => admin.plan_pause(&input.device)?,
         "resume" => admin.plan_resume(&input.device)?,
         "remove" => admin.plan_remove(&input.device)?,
-        "rename" => admin.plan_rename(&input.device, &input.name)?,
+        "edit" => {
+            let details = Details {
+                name: Some(input.name.as_str()).filter(|n| !n.is_empty()),
+                person: input.person.as_deref(),
+                expires: input.expires.as_deref(),
+            };
+            admin.plan_edit(&input.device, details)?
+        }
+        "pause-person" => admin.plan_pause_person(person)?,
+        "resume-person" => admin.plan_resume_person(person)?,
+        "remove-person" => admin.plan_remove_person(person)?,
         "undo" => admin.plan_undo(input.force)?,
         "restore" => admin.plan_restore(&input.backup)?,
         "stop-saving" => match admin.plan_stop_saving()? {
@@ -124,7 +142,7 @@ fn state(admin: &Admin, ssh: Option<IpAddr>) -> Result<Value, Error> {
         "up": overview.up,
         "addresses": overview.addresses,
         "port": overview.listen_port,
-        "unattendedRotations": overview.unattended_rotations,
+        "unattended": overview.unattended,
         "savesConfig": overview.saves_config,
         "devices": devices,
         "backups": backups,
@@ -140,6 +158,9 @@ fn device(d: &Device, ssh: Option<IpAddr>, now: SystemTime) -> Value {
     json!({
         "key": d.public_key.to_string(),
         "name": d.name,
+        "person": d.person,
+        "expires": d.expires,
+        "expired": d.expired,
         "ips": d.allowed_ips.iter().map(|n| if n.prefix_len() == n.max_prefix_len() {
             n.addr().to_string()
         } else {

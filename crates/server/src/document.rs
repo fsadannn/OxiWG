@@ -9,6 +9,7 @@ use ipnet::IpNet;
 use oxiwg_config::{Key, PrivateKey};
 
 use crate::error::{Error, Result};
+use crate::store::date_secs;
 
 /// Starts every line of a paused device. `wg-quick` sees a comment.
 const PAUSED: &str = "#paused# ";
@@ -16,6 +17,8 @@ const NAME: &str = "Name";
 const KEYS_SINCE: &str = "KeysSince";
 /// In a [`Peer`] that only holds the next keys of another one: the public key of that one.
 const NEW_KEYS_FOR: &str = "NewKeysFor";
+const PERSON: &str = "Person";
+const EXPIRES: &str = "Expires";
 
 /// Settings `wg` and `wg-quick` know. A comment that sets one is a setting someone turned off,
 /// not a description.
@@ -87,6 +90,12 @@ pub(crate) struct Peer {
     keys_since_line: Option<usize>,
     /// This is not another device but new keys for the one with this key.
     pub new_keys_for: Option<Key>,
+    /// Whose device it is.
+    pub person: Option<String>,
+    person_line: Option<usize>,
+    /// Last day it can connect, `YYYY-MM-DD` in UTC.
+    pub expires: Option<String>,
+    expires_line: Option<usize>,
 }
 
 enum Line<'a> {
@@ -209,6 +218,10 @@ struct Notes {
     keys_since: Option<String>,
     keys_since_line: Option<usize>,
     new_keys_for: Option<Key>,
+    person: Option<String>,
+    person_line: Option<usize>,
+    expires: Option<String>,
+    expires_line: Option<usize>,
     /// A free-form comment that looks like the name.
     guess: Option<String>,
 }
@@ -236,6 +249,16 @@ impl Notes {
                 if key.eq_ignore_ascii_case(KEYS_SINCE) && notes.keys_since_line.is_none() {
                     notes.keys_since = Some(value);
                     notes.keys_since_line = Some(i);
+                    continue;
+                }
+                if key.eq_ignore_ascii_case(PERSON) && notes.person_line.is_none() {
+                    notes.person = Some(value).filter(|v| !v.is_empty());
+                    notes.person_line = Some(i);
+                    continue;
+                }
+                if key.eq_ignore_ascii_case(EXPIRES) && notes.expires_line.is_none() {
+                    notes.expires = Some(value);
+                    notes.expires_line = Some(i);
                     continue;
                 }
                 if key.eq_ignore_ascii_case(NEW_KEYS_FOR) {
@@ -363,6 +386,15 @@ impl Document {
             }
             let end = trailing(&lines, b.last, limit);
             let notes = Notes::read(&lines, start, b.header, end);
+            if let (Some(date), Some(line)) = (&notes.expires, notes.expires_line)
+                && date_secs(date).is_none()
+            {
+                // Taking it as "never" would leave someone in without anybody noticing.
+                return Err(conf(
+                    line,
+                    format!("`{date}` in {EXPIRES} is not a date like 2027-01-31"),
+                ));
+            }
             peers.push(Peer {
                 start,
                 header: b.header,
@@ -380,6 +412,10 @@ impl Document {
                 keys_since: notes.keys_since,
                 keys_since_line: notes.keys_since_line,
                 new_keys_for: notes.new_keys_for,
+                person: notes.person,
+                person_line: notes.person_line,
+                expires: notes.expires,
+                expires_line: notes.expires_line,
             });
         }
 
@@ -485,6 +521,29 @@ impl Document {
         self.edited(|lines| match peer.name_line {
             Some(i) => set_value(&mut lines[i], name),
             None => lines.insert(peer.header + 1, self.comment(peer, NAME, name)),
+        })
+    }
+
+    /// `None` leaves it without a person.
+    pub fn set_person(&self, peer: &Peer, person: Option<&str>) -> Result<Self> {
+        self.set_note(peer, PERSON, peer.person_line, person)
+    }
+
+    /// `None` for a device that doesn't expire.
+    pub fn set_expires(&self, peer: &Peer, date: Option<&str>) -> Result<Self> {
+        self.set_note(peer, EXPIRES, peer.expires_line, date)
+    }
+
+    fn set_note(&self, peer: &Peer, key: &str, line: Option<usize>, value: Option<&str>) -> Result<Self> {
+        self.edited(|lines| match (line, value) {
+            (Some(i), Some(value)) => set_value(&mut lines[i], value),
+            (Some(i), None) => drop(lines.remove(i)),
+            // After the name, if it is where this tool writes it.
+            (None, Some(value)) => {
+                let after = peer.name_line.filter(|i| *i > peer.header).unwrap_or(peer.header);
+                lines.insert(after + 1, self.comment(peer, key, value));
+            }
+            (None, None) => {}
         })
     }
 

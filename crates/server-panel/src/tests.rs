@@ -170,7 +170,19 @@ fn does_the_same_as_the_commands() {
     assert!(client["qr"].as_str().unwrap().starts_with("<svg"));
     let key = added["state"]["devices"][1]["key"].as_str().unwrap().to_owned();
 
-    p.ok("rename", json!({ "device": key, "name": "phone" }));
+    let edit = json!({ "device": key, "name": "phone", "person": "Caro", "expires": "2999-12-31" });
+    let edited = p.ok("edit", edit)["state"]["devices"][1].clone();
+    assert_eq!(
+        (&edited["name"], &edited["person"]),
+        (&json!("phone"), &json!("Caro"))
+    );
+    assert_eq!(
+        (&edited["expires"], &edited["expired"]),
+        (&json!("2999-12-31"), &json!(false))
+    );
+    let paused = p.ok("pause-person", json!({ "person": "caro" }));
+    assert_eq!(paused["state"]["devices"][1]["status"], "paused");
+    p.ok("resume-person", json!({ "person": "caro" }));
     let paused = p.ok("pause", json!({ "device": key }));
     assert_eq!(paused["state"]["devices"][1]["status"], "paused");
     p.ok("resume", json!({ "device": key }));

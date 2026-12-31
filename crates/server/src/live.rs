@@ -75,7 +75,7 @@ pub trait Live: fmt::Debug {
     fn public_key(&self, interface: &str) -> Result<Option<Key>>;
     /// `table` is `Table` from the `.conf`.
     fn apply(&self, interface: &str, table: Option<&str>, step: &Step) -> Result<()>;
-    /// Whether `oxiwg-server finish-rotations --wait` is running for this interface.
+    /// Whether `oxiwg-server watch` is running for this interface.
     fn is_watching(&self, interface: &str) -> bool;
     fn watch(&self, interface: &str, on: bool) -> Result<()>;
 }

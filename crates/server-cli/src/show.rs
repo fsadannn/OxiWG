@@ -8,6 +8,10 @@ use oxiwg_server::{Backup, Device, Overview, Settings, Status, utc_time};
 /// device is not connected.
 const CONNECTED: Duration = Duration::from_secs(180);
 
+/// There is no systemd, or its service was turned off.
+pub const UNATTENDED: &str = "Nothing is running to switch devices to their new keys and to pause the ones that \
+     expire: leave `oxiwg-server watch` running.";
+
 pub fn list<T: ToString>(items: &[T]) -> String {
     items
         .iter()
@@ -89,7 +93,23 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
         |f: &dyn Fn(&Device) -> String| o.devices.iter().map(|d| f(d).chars().count()).max().unwrap_or(0);
     let first_ip = |d: &Device| d.allowed_ips.first().map_or("-".into(), |n| n.addr().to_string());
     let (names, ips) = (width(&name), width(&first_ip));
+    // By person, in the order of the file; first the ones of nobody.
+    let mut people: Vec<Option<&str>> = vec![None];
     for d in &o.devices {
+        if !people.contains(&d.person.as_deref()) {
+            people.push(d.person.as_deref());
+        }
+    }
+    let grouped = people.iter().flat_map(|person| {
+        let of_person = o.devices.iter().filter(move |d| d.person.as_deref() == *person);
+        of_person
+            .enumerate()
+            .map(move |(i, d)| (person.filter(|_| i == 0), d))
+    });
+    for (person, d) in grouped {
+        if let Some(person) = person {
+            out += &format!("{person}:\n");
+        }
         let mut line = format!(
             "  {:names$}  {:ips$}  {}",
             name(d),
@@ -99,6 +119,10 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
         if let Some(l) = d.live.as_ref().filter(|l| l.sent + l.received > 0) {
             // Seen from the device.
             line += &format!(", down {}, up {}", bytes(l.sent), bytes(l.received));
+        }
+        if let Some(date) = &d.expires {
+            let verb = if d.expired { "expired" } else { "expires" };
+            line += &format!(", {verb} {date}");
         }
         if d.new_keys.is_some() {
             line += ", new keys not used yet";
@@ -110,9 +134,8 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
         out.push('\n');
     }
     let count = |f: &dyn Fn(&&Device) -> bool| o.devices.iter().filter(f).count();
-    if o.unattended_rotations {
-        out +=
-            "\nRun `oxiwg-server finish-rotations --wait` so that devices can connect with their new keys.\n";
+    if o.unattended {
+        out += &format!("\n{UNATTENDED}\n");
     }
     if count(&|d| d.has_preshared_key == Some(false)) > 0 {
         out += "\nDevices without a preshared key get one when you rotate them.\n";

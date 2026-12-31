@@ -6,7 +6,7 @@
 set -uo pipefail
 
 program=$(realpath "$1")
-service=oxiwg-server-rotations@wg0
+service=oxiwg-server-watch@wg0
 conf=/etc/wireguard/wg0.conf
 work=$(mktemp -d)
 failed=0
@@ -171,6 +171,27 @@ check "what was written by hand is there" grep -q '^PostUp = true # nothing$' "$
 
 server undo --yes
 check "undone: the old keys are back" within 30 reaches dev1
+
+# --- By person and until a date ---
+server rotate ana --yes > "$work/ana5"
+connect dev1 ana5
+server person ana Caro
+server person beto Caro
+server expire ana 30d
+check "with a date: the service runs" within 5 service_is active enabled
+check "with a date: it connects" within 10 reaches dev1
+date=$(sed -n 's/^# Expires = //p' "$conf")
+# As if the days had gone by.
+sed -i "s/^# Expires = $date$/# Expires = 2026-01-31/" "$conf"
+check "expired: it is out" within 6 stays_out dev1
+check "expired: list says so" sh -c "'$program' -i wg0 list | grep -q 'ana .*paused, expired 2026-01-31'"
+check "expired: the service turns itself off" within 5 service_is inactive disabled
+check "expired: it can't be resumed" not server resume ana
+server expire ana never
+server resume ana
+check "without a date: it comes back" within 30 reaches dev1
+server pause --person caro
+check "paused by person" stays_out dev1
 
 echo
 server list
