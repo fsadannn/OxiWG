@@ -1,5 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'motion.dart';
+
 /// Colors of the approved designs.
 abstract final class Ox {
   static const copper = Color(0xFFD9783F);
@@ -17,7 +19,12 @@ abstract final class Ox {
   static const mono = TextStyle(fontFamily: 'packages/oxiwg_fonts/JetBrains Mono');
 }
 
-ThemeData theme() => ThemeData(
+/// [still]: without any movement.
+ThemeData theme({bool still = false}) => ThemeData(
+  splashFactory: still ? NoSplash.splashFactory : null,
+  pageTransitionsTheme: still
+      ? const PageTransitionsTheme(builders: {TargetPlatform.android: NoTransitions()})
+      : null,
   fontFamily: 'packages/oxiwg_fonts/Inter',
   // Material spaces letters out, for Roboto.
   textTheme: const TextTheme(
@@ -34,5 +41,6 @@ ThemeData theme() => ThemeData(
     onSurface: Ox.text,
     brightness: Brightness.dark,
   ),
+  dialogTheme: const DialogThemeData(backgroundColor: Color(0xFF2B2D34)),
   snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
 );

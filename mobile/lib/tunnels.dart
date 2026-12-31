@@ -103,7 +103,7 @@ class _TunnelPageState extends State<TunnelPage> {
   Model get _model => widget.model;
 
   Future<void> _rename() async {
-    final name = await showDialog<String>(context: context, builder: (_) => _RenameDialog(_model, _name));
+    final name = await ask<String>(context, (_) => _RenameDialog(_model, _name));
     if (name == null || name == _name) return;
     await _try(() async {
       await _model.rename(_name, name);
@@ -113,9 +113,9 @@ class _TunnelPageState extends State<TunnelPage> {
 
   Future<void> _remove() async {
     final running = _model.status.active && _model.status.tunnel == _name;
-    final sure = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
+    final sure = await ask<bool>(
+      context,
+      (context) => AlertDialog(
         title: Text('Remove $_name?'),
         content: Text(
           '${running ? 'It disconnects first. ' : ''}'

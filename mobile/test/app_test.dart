@@ -75,12 +75,15 @@ class _Phone {
   /// Its `.conf` can't be read.
   String? broken;
   bool vpnDenied = false;
+  Map<String, Object?> settings = {'batteryAllowed': false, 'animations': null};
   bool cameraDenied = false;
 
   Future<Object?> _answer(MethodCall call) async {
     switch (call.method) {
       case 'status':
         return {'tunnel': selected, ...status};
+      case 'settings':
+        return settings;
       case 'tunnels':
         return [
           for (final name in tunnels)
@@ -103,6 +106,10 @@ class _Phone {
       case 'connect':
         if (vpnDenied) throw PlatformException(code: 'denied');
         status = _status('connecting');
+      case 'animations':
+        settings = {...settings, 'animations': call.arguments};
+      case 'batterySettings':
+        settings = {...settings, 'batteryAllowed': true};
       case 'disconnect':
         status = _status('disconnected');
       case 'select':
@@ -293,6 +300,61 @@ void main() {
     await phone.settle();
     expect(find.textContaining('line 4: bad DNS'), findsOneWidget);
   });
+
+  testWidgets('with the kill switch on, nothing goes out directly', (tester) async {
+    final phone = _Phone(tester)..status = _status('disconnected', {'lockdown': true});
+    await phone.open();
+    expect(find.textContaining('kill switch is still on'), findsOneWidget);
+    phone.status = _status('connected', {'lockdown': true});
+    await tester.tap(find.byTooltip('Settings'));
+    await tester.pump(const Duration(seconds: 1));
+    await phone.settle();
+    expect(find.text('On'), findsOneWidget);
+    await phone.tap('Always-on and kill switch');
+    expect(find.text('The kill switch is on'), findsOneWidget);
+    await phone.tap('Open VPN settings');
+    expect(phone.calls, ['vpnSettings']);
+  });
+
+  testWidgets('settings: battery and animations', (tester) async {
+    final phone = _Phone(tester);
+    await phone.open();
+    await tester.tap(find.byTooltip('Settings'));
+    await phone.settle();
+    await phone.tap('Let Android keep the tunnel running');
+    expect(phone.calls, ['batterySettings']);
+    // Android's question goes over the window.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await phone.settle();
+    expect(find.text('Allowed'), findsOneWidget);
+    expect(find.text('Reduced'), findsOneWidget);
+    await phone.tap('Animations');
+    await phone.tap('None');
+    expect(phone.settings['animations'], 'none');
+    expect(find.text('Nothing moves'), findsOneWidget);
+  });
+
+  for (final (choice, atRest, afterChange) in [
+    (null, false, true),
+    ('reduced', false, true),
+    ('full', true, true),
+    ('none', false, false),
+  ]) {
+    testWidgets('what moves with animations: $choice', (tester) async {
+      final phone = _Phone(tester)..settings = {'animations': choice};
+      await phone.open();
+      expect(tester.hasRunningAnimations, atRest);
+      phone.status = _status('connected');
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pump();
+      expect(tester.hasRunningAnimations, afterChange);
+      await tester.pump(const Duration(milliseconds: 900));
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pump();
+      expect(tester.hasRunningAnimations, atRest);
+    });
+  }
 
   testWidgets('removes a tunnel after asking', (tester) async {
     final phone = _Phone(tester);

@@ -9,7 +9,9 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
+import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
@@ -93,6 +95,26 @@ class MainActivity : FlutterActivity() {
                 store.remove(name)
                 result.success(null)
             }
+            "settings" ->
+                result.success(mapOf("batteryAllowed" to batteryAllowed(), "animations" to preferences.getString(ANIMATIONS, null)))
+            "animations" -> {
+                preferences.edit().putString(ANIMATIONS, call.arguments as String).apply()
+                result.success(null)
+            }
+            "vpnSettings" -> {
+                startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+                result.success(null)
+            }
+            "batterySettings" -> {
+                startActivity(
+                    if (batteryAllowed()) {
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    } else {
+                        Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                    },
+                )
+                result.success(null)
+            }
             "retry" -> {
                 Engine.networkChanged()
                 result.success(null)
@@ -141,6 +163,7 @@ class MainActivity : FlutterActivity() {
             "error" to TunnelService.error,
             "revoked" to TunnelService.revoked,
             "otherVpn" to (!active && TunnelService.revoked && otherVpn()),
+            "lockdown" to TunnelService.lockdown(this),
             "offline" to (active && TunnelService.offline),
             "move" to TunnelService.move?.toMap(),
             "phone" to Measurement.phone(),
@@ -148,6 +171,12 @@ class MainActivity : FlutterActivity() {
             "measurement" to TunnelService.measurement?.toMap(),
         )
     }
+
+    private val preferences by lazy { TunnelService.settings(this) }
+
+    /** Whether Android leaves the app alone when it saves battery. */
+    private fun batteryAllowed() =
+        getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
 
     private fun tunnels(): List<Map<String, Any?>> =
         store.names.map {
@@ -239,6 +268,8 @@ class MainActivity : FlutterActivity() {
     }
 
     private companion object {
+        const val ANIMATIONS = "animations"
+
         /** A permission; the scanner has another one. */
         const val NOTIFICATIONS = 0
 

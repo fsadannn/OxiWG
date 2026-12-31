@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
 import android.net.Network
@@ -17,10 +18,12 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.SystemClock
 import android.system.OsConstants
+import android.text.format.DateFormat
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
+import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -44,6 +47,9 @@ class TunnelService : VpnService(), EngineHost {
     private var engineRunning = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var testLog: TestLog? = null
+
+    /** The first answer of the server in this connection. */
+    @Volatile private var connectedAt: Date? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -86,13 +92,14 @@ class TunnelService : VpnService(), EngineHost {
         val store = TunnelStore(this)
         val name = store.selected
         if (engineRunning && name == tunnel) {
-            Engine.status()?.let { state = JSONObject(it).getString("state") }
+            Engine.status()?.let { stateChanged(JSONObject(it).getString("state")) }
             return
         }
         state = "connecting"
         error = null
         revoked = false
         move = null
+        connectedAt = null
         try {
             if (name == null) throw IllegalStateException("No tunnel imported yet")
             if (prepare(this) != null) throw IllegalStateException("Android hasn't allowed OxiWG to create a VPN")
@@ -166,11 +173,17 @@ class TunnelService : VpnService(), EngineHost {
         testLog = null
         if (!engineRunning) return
         engineRunning = false
+        rememberLockdown()
         val status = Engine.status()
         measurement?.finish(status)
         if (status != null && !JSONObject(status).isNull("handshakeAge")) {
             tunnel?.let(TunnelStore(this)::connectedNow)
         }
+    }
+
+    /** Android only answers while the VPN is up, and the window has to know it after disconnecting. */
+    private fun rememberLockdown() {
+        settings(this).edit().putBoolean(LOCKDOWN, lockdown).apply()
     }
 
     // Networks
@@ -186,6 +199,7 @@ class TunnelService : VpnService(), EngineHost {
                     network = available
                     offline = false
                     first.countDown()
+                    worker.post(::updateNotification)
                     worker.post(::followNetwork)
                 }
 
@@ -207,6 +221,7 @@ class TunnelService : VpnService(), EngineHost {
                     if (network == lost) {
                         network = null
                         offline = true
+                        worker.post(::updateNotification)
                     }
                 }
             }
@@ -263,7 +278,10 @@ class TunnelService : VpnService(), EngineHost {
     override fun stateChanged(state: String) {
         TunnelService.state = state
         // Also here, in case Android kills the app before it disconnects.
-        if (state == "connected") tunnel?.let(TunnelStore(this)::connectedNow)
+        if (state == "connected") {
+            tunnel?.let(TunnelStore(this)::connectedNow)
+            if (connectedAt == null) connectedAt = Date()
+        }
         notifications.notify(NOTIFICATION, notification())
     }
 
@@ -280,14 +298,22 @@ class TunnelService : VpnService(), EngineHost {
         }
     }
 
+    /** On [worker], so it never comes back after disconnecting. */
+    private fun updateNotification() {
+        if (engineRunning) notifications.notify(NOTIFICATION, notification())
+    }
+
     /** Only changes with the state: counters here would wake the phone up for nothing. */
     private fun notification(): Notification {
-        val text =
-            when (state) {
-                "connected" -> "Connected"
-                "reconnecting" -> "The server stopped answering. Reconnecting…"
-                "no_answer" -> "The server isn't answering. Still trying…"
-                else -> "Connecting…"
+        val name = tunnel ?: TunnelStore(this).selected ?: "OxiWG"
+        val since = connectedAt?.let { "Since ${DateFormat.getTimeFormat(this).format(it)}" }
+        val (title, text) =
+            when {
+                offline -> "No internet" to "$name continues as soon as there is a network"
+                state == "connected" -> "Connected to $name" to since
+                state == "reconnecting" -> "Reconnecting to $name" to "The server stopped answering"
+                state == "no_answer" -> "$name isn't answering" to "Still trying"
+                else -> "Connecting to $name" to "Waiting for the server to answer"
             }
         val disconnect =
             PendingIntent.getService(
@@ -296,15 +322,18 @@ class TunnelService : VpnService(), EngineHost {
                 Intent(this, TunnelService::class.java).setAction(ACTION_DISCONNECT),
                 PendingIntent.FLAG_IMMUTABLE,
             )
+        val action = Notification.Action.Builder(null, "Disconnect", disconnect)
+        // With the phone locked, only its owner can take the tunnel down.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) action.setAuthenticationRequired(true)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFD9783F.toInt())
-            .setContentTitle(tunnel ?: TunnelStore(this).selected ?: "OxiWG")
+            .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(openApp())
             .setOngoing(true)
             .setShowWhen(false)
-            .addAction(Notification.Action.Builder(null, "Disconnect", disconnect).build())
+            .addAction(action.build())
             .build()
     }
 
@@ -315,11 +344,15 @@ class TunnelService : VpnService(), EngineHost {
         private const val TAG = "OxiWG"
         private const val CHANNEL = "status"
         private const val NOTIFICATION = 1
+        private const val LOCKDOWN = "lockdown"
         private const val ACTION_DISCONNECT = "io.github.fsadannn.oxiwg.DISCONNECT"
 
         /** `disconnected`, or one of the engine's states. */
         @Volatile var state = "disconnected"
-            private set
+            private set(value) {
+                field = value
+                ConnectTile.refresh()
+            }
 
         /** Why it is disconnected, if the user didn't ask for it. */
         @Volatile var error: String? = null
@@ -328,6 +361,17 @@ class TunnelService : VpnService(), EngineHost {
         /** Android, or the VPN of another app, disconnected it. */
         @Volatile var revoked = false
             private set
+
+        /** "Block connections without VPN" is on, for this app. Any instance can answer it. */
+        private val lockdown: Boolean
+            get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && TunnelService().isLockdownEnabled
+
+        /** Disconnected, what it was the last time the VPN was up: the user can have changed it. */
+        fun lockdown(context: Context): Boolean =
+            if (state == "disconnected") settings(context).getBoolean(LOCKDOWN, false) else lockdown
+
+        fun settings(context: Context): SharedPreferences =
+            context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
         /** The tunnel that is running, or the last one that did. */
         @Volatile var tunnel: String? = null

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'art.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 const cardDecoration = BoxDecoration(
@@ -330,3 +331,10 @@ class NameField extends StatelessWidget {
 
 void say(BuildContext context, String text) =>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+/// A dialog, and what the user answered.
+Future<T?> ask<T>(BuildContext context, WidgetBuilder builder) => showDialog<T>(
+  context: context,
+  animationStyle: Animations.of(context) == Animations.none ? AnimationStyle.noAnimation : null,
+  builder: builder,
+);

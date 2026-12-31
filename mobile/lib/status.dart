@@ -8,6 +8,7 @@ class Status {
       error = map['error'] as String?,
       revoked = map['revoked'] as bool? ?? false,
       otherVpn = map['otherVpn'] as bool? ?? false,
+      lockdown = map['lockdown'] as bool? ?? false,
       offline = map['offline'] as bool? ?? false,
       phone = map['phone'] as String? ?? '',
       handshakeAge = map['handshakeAge'] as int?,
@@ -32,6 +33,10 @@ class Status {
 
   /// Another app has a VPN connected.
   final bool otherVpn;
+
+  /// Android's kill switch is on. Disconnected, whether it was the last time the tunnel was up:
+  /// Android doesn't say it then.
+  final bool lockdown;
 
   /// The phone has no network under the tunnel.
   final bool offline;

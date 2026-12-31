@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'home.dart';
 import 'model.dart';
+import 'motion.dart';
 import 'theme.dart';
 
 void main() => runApp(const OxiWgApp());
@@ -15,6 +16,8 @@ class OxiWgApp extends StatefulWidget {
 
 class _OxiWgAppState extends State<OxiWgApp> {
   final _model = Model();
+  final _moving = theme();
+  final _still = theme(still: true);
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -35,6 +38,20 @@ class _OxiWgAppState extends State<OxiWgApp> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      MaterialApp(title: 'OxiWG', theme: theme(), debugShowCheckedModeBanner: false, home: HomePage(_model));
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: _model,
+    builder: (context, home) => Motion(
+      _model.animations,
+      child: Builder(
+        builder: (context) => MaterialApp(
+          title: 'OxiWG',
+          theme: Animations.of(context) == Animations.none ? _still : _moving,
+          themeAnimationDuration: Duration.zero,
+          debugShowCheckedModeBanner: false,
+          home: home,
+        ),
+      ),
+    ),
+    child: HomePage(_model),
+  );
 }
