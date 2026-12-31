@@ -132,6 +132,7 @@ fn main() {
     let send_only = args.next().unwrap_or(0) != 0;
     let local = || EngineOptions {
         bind_ip: Some("127.0.0.1".parse().unwrap()),
+        ..EngineOptions::default()
     };
 
     let (a_priv, a_pub) = keypair(1);

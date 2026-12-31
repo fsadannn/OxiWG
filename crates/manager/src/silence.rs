@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// How long a handshake may take before the server counts as not answering. WireGuard retries
 /// every 5 s.
-const PATIENCE: Duration = Duration::from_secs(15);
+pub const PATIENCE: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Silence {

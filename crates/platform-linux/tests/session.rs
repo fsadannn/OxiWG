@@ -87,6 +87,7 @@ fn run_session(engine: Engine, seed: u8) {
         b_dev,
         EngineOptions {
             bind_ip: Some("127.0.0.1".parse().unwrap()),
+            ..EngineOptions::default()
         },
     )
     .unwrap();

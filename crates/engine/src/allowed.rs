@@ -41,8 +41,8 @@ mod tests {
         let mut t = AllowedIps::default();
         t.insert("0.0.0.0/0".parse().unwrap(), 0);
         t.insert("10.1.0.0/16".parse().unwrap(), 1);
-        t.insert("10.1.3.0/24".parse().unwrap(), 2);
-        assert_eq!(t.lookup("10.1.3.5".parse().unwrap()), Some(2));
+        t.insert("10.1.7.0/24".parse().unwrap(), 2);
+        assert_eq!(t.lookup("10.1.7.5".parse().unwrap()), Some(2));
         assert_eq!(t.lookup("10.1.9.9".parse().unwrap()), Some(1));
         assert_eq!(t.lookup("8.8.8.8".parse().unwrap()), Some(0));
         assert_eq!(t.lookup("::1".parse().unwrap()), None);

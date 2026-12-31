@@ -10,6 +10,7 @@ pub mod lan;
 mod mtu;
 mod plan;
 mod session;
+pub mod silence;
 
 pub use health::{Health, HealthMonitor, HealthPolicy, backoff};
 pub use plan::{NetPlan, plan};
