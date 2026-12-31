@@ -14,9 +14,14 @@ What changes for people who use OxiWG, newest version first. The format follows
   engine asked every new connection for an extra check until the tunnel was restarted; garbage packets
   cost more processor time than they should; and a forged message could make a server that no longer
   answers look alive.
+- **Userspace and TAP:** the numbers that identify a session on the network are now random. They were
+  predictable, which made it easier to follow a device from one network to another.
 
 ### Fixed
 
+- **Userspace and TAP:** fewer unneeded reconnections and keepalives after a quiet period or with a weak
+  signal, and an idle tunnel with a persistent keepalive is always ready to send. While it reconnects, the
+  newest packets are kept instead of the oldest.
 - Changing from the Userspace or TAP engine to Kernel left the tunnel without traffic for up to half a
   minute.
 - **Userspace and TAP:** the tunnel keeps trying to reconnect after a minute and a half without an answer

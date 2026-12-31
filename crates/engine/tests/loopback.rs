@@ -118,27 +118,6 @@ fn packets_cross_the_tunnel_both_ways() {
     b_inject.send(pong.clone()).unwrap();
     assert_eq!(a_written.recv_timeout(timeout).expect("A received nothing"), pong);
 
-    // A forged data message (valid-looking header, garbage body) from another address must
-    // not move B's endpoint for A: B keeps answering A, and the forger gets nothing.
-    let forger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    forger.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
-    let mut forged = vec![4u8, 0, 0, 0, 1, 0, 0, 0];
-    forged.extend_from_slice(&[0u8; 8 + 16 + 32]);
-    forger.send_to(&forged, ("127.0.0.1", b_port)).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
-    let pong2 = ipv4(b_ip, a_ip, b"still to A");
-    b_inject.send(pong2.clone()).unwrap();
-    assert_eq!(
-        a_written
-            .recv_timeout(timeout)
-            .expect("B's endpoint for A was hijacked"),
-        pong2
-    );
-    assert!(
-        forger.recv_from(&mut [0u8; 256]).is_err(),
-        "the forger received traffic"
-    );
-
     // B drops a source that isn't in A's AllowedIPs.
     a_inject
         .send(ipv4(Ipv4Addr::new(192, 168, 1, 1), b_ip, b"spoof"))
@@ -151,6 +130,120 @@ fn packets_cross_the_tunnel_both_ways() {
 
     a.stop();
     b.stop();
+}
+
+/// A client made of a bare tunnel and a socket, to see and forge what goes over the network.
+struct RawClient {
+    tunn: Tunn,
+    socket: std::net::UdpSocket,
+    ip: Ipv4Addr,
+}
+
+impl RawClient {
+    fn connect(seed: u8, server: &str, port: u16, ip: Ipv4Addr) -> RawClient {
+        let server: [u8; 32] = STANDARD.decode(server).unwrap().try_into().unwrap();
+        let secret = StaticSecret::from([seed; 32]);
+        let socket = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        socket.connect(("127.0.0.1", port)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let tunn = Tunn::new(secret, PublicKey::from(server), None, None, 0, None);
+        RawClient { tunn, socket, ip }
+    }
+
+    /// Encrypts a packet, sends it and returns the datagram.
+    fn send(&mut self, packet: &[u8]) -> Vec<u8> {
+        let mut buf = vec![0u8; 2048];
+        let TunnResult::WriteToNetwork(d) = self.tunn.encapsulate(packet, &mut buf) else {
+            panic!("nothing to send");
+        };
+        self.socket.send(d).unwrap();
+        d.to_vec()
+    }
+
+    /// The next packet from the server, answering what has to be answered.
+    fn receive(&mut self) -> Vec<u8> {
+        let (mut datagram, mut buf) = (vec![0u8; 2048], vec![0u8; 2048]);
+        loop {
+            let n = self.socket.recv(&mut datagram).expect("nothing from the server");
+            let mut input = &datagram[..n];
+            loop {
+                match self.tunn.decapsulate(None, input, &mut buf) {
+                    TunnResult::WriteToNetwork(d) => {
+                        self.socket.send(d).unwrap();
+                        input = &[];
+                    }
+                    TunnResult::WriteToTunnelV4(p, _) => return p.to_vec(),
+                    TunnResult::Done => break,
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// Several clients of one server: each datagram finds its peer, and a forged one with a client's
+/// real session identifier doesn't take that client's traffic away.
+#[test]
+fn many_peers_on_one_socket() {
+    const CLIENTS: u8 = 5;
+    let (server_priv, server_pub) = keypair(50);
+    let mut conf = format!("[Interface]\nPrivateKey = {server_priv}\nAddress = 10.0.0.1/24\n");
+    let ip = |i: u8| Ipv4Addr::new(10, 0, 0, 10 + i);
+    for i in 0..CLIENTS {
+        let (_, public) = keypair(60 + i);
+        conf += &format!("[Peer]\nPublicKey = {public}\nAllowedIPs = {}/32\n", ip(i));
+    }
+    let (device, inject, written) = mem_device();
+    let server = UserspaceEngine::start(&conf.parse().unwrap(), device, local()).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let server_ip = Ipv4Addr::new(10, 0, 0, 1);
+    let timeout = Duration::from_secs(5);
+
+    let mut clients: Vec<_> = (0..CLIENTS)
+        .map(|i| RawClient::connect(60 + i, &server_pub, port, ip(i)))
+        .collect();
+    for c in &mut clients {
+        let hello = ipv4(c.ip, server_ip, b"hello");
+        c.send(&hello); // the handshake; the packet follows when it ends
+        let reply = ipv4(server_ip, c.ip, b"welcome");
+        // Answers the handshake and sends "hello".
+        c.socket
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let mut datagram = [0u8; 2048];
+        let n = c.socket.recv(&mut datagram).unwrap();
+        let mut buf = vec![0u8; 2048];
+        let mut input = &datagram[..n];
+        while let TunnResult::WriteToNetwork(d) = c.tunn.decapsulate(None, input, &mut buf) {
+            c.socket.send(d).unwrap();
+            input = &[];
+        }
+        c.socket.set_read_timeout(Some(timeout)).unwrap();
+        assert_eq!(written.recv_timeout(timeout).unwrap(), hello);
+        inject.send(reply.clone()).unwrap();
+        assert_eq!(c.receive(), reply);
+    }
+
+    let forger = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    forger.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    for c in &mut clients {
+        let up = ipv4(c.ip, server_ip, b"up");
+        let mut forged = c.send(&up);
+        assert_eq!(written.recv_timeout(timeout).unwrap(), up);
+        forged[8] += 1; // a counter not seen yet, so only decrypting it tells
+        forger.send_to(&forged, ("127.0.0.1", port)).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(200));
+    for c in clients.iter_mut().rev() {
+        let down = ipv4(server_ip, c.ip, b"down");
+        inject.send(down.clone()).unwrap();
+        assert_eq!(c.receive(), down);
+    }
+    assert!(
+        forger.recv_from(&mut [0u8; 256]).is_err(),
+        "the forger received traffic"
+    );
+    server.stop();
 }
 
 #[test]

@@ -420,8 +420,8 @@ dependencies = [
 
 [[package]]
 name = "boringtun"
-version = "0.8.0-oxiwg.4"
-source = "git+https://github.com/fsadannn/boringtun-oxiwg?tag=v0.8.0-oxiwg.4#bcd881a8844d7f816b2c8b2b34545ce96bcd6f7e"
+version = "0.8.0-oxiwg.5"
+source = "git+https://github.com/fsadannn/boringtun-oxiwg?tag=v0.8.0-oxiwg.5#d08511562adf4d4799cc3c99fce37ef7a8996d22"
 dependencies = [
  "aead",
  "blake2",
