@@ -61,6 +61,9 @@ features WireGuide doesn't have.
 
 ## Getting OxiWG
 
+The [downloads page](https://fsadannn.github.io/OxiWG/) has the latest version of each program: this
+client, the [server tool](docs/server.md) and, once it is released, the Android app.
+
 - **Windows installer.** `oxiwg-<version>-windows-x64-setup.exe` on the
   [Releases page](https://github.com/fsadannn/OxiWG/releases) installs OxiWG like any other program:
   into `Program Files\OxiWG`, with a Start menu entry, an entry in _Settings → Apps_ to uninstall it,

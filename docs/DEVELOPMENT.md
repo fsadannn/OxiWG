@@ -545,6 +545,28 @@ version in a comment next to it; update both together.
 | Windows test                  | [windows-test.yml](../.github/workflows/windows-test.yml) | Installs OxiWG on Windows runners and tries it for real: see [below](#windows-test) |
 | Dependencies (cargo-deny)     | [deny.yml](../.github/workflows/deny.yml)       | `cargo deny check`                                                                                                                                                                                                                                                                                        |
 | Vulnerabilities (OSV-Scanner) | [osv.yml](../.github/workflows/osv.yml)         | Looks `Cargo.lock` up in the [OSV database](https://osv.dev); the report is in the run's summary and, on the public repository, in _Security → Code scanning_                                                                                                                                             |
+| Downloads page | [pages.yml](../.github/workflows/pages.yml) | Builds [site/](../site) and publishes it on GitHub Pages: see [below](#downloads-page) |
+
+### Downloads page
+
+[site/](../site) is the [downloads page](https://fsadannn.github.io/OxiWG/): one static page made with
+[Astro](https://astro.build), which lists the releases of each program. It tells them apart by the start of
+the tag (`v`, `server-v`, `android-v`), since only the client is marked as "latest" on GitHub.
+
+The releases are written into the page when it is built, and the visitor's browser then asks GitHub for the
+current ones. So a release shows up as soon as it is published, and the _Downloads page_ workflow is only
+needed after changing the page. Running it after a release is still worthwhile: GitHub limits
+anonymous requests per address, and a visitor over that limit sees the releases from the last build.
+
+```sh
+cd site
+npm ci
+npm run dev     # http://localhost:4321/OxiWG/
+npm test
+npm run build   # also checks the types; the result is in dist/
+```
+
+The build asks GitHub too; set `GITHUB_TOKEN` if it answers 403.
 
 ### Windows test
 
