@@ -200,6 +200,8 @@ function devices() {
           nameOf(d),
           d.thisSession && el("span", { className: "tag" }, "this SSH session"),
           d.newKeys !== null && el("span", { className: "tag" }, "new keys not used yet"),
+          d.unused !== null && el("span", { className: "tag" }, `unused for ${d.unused} days`),
+          d.oldKeys !== null && d.newKeys === null && el("span", { className: "tag" }, "old keys"),
         ),
         el("span", { className: `state ${kind}` }, text),
         el(
@@ -279,6 +281,8 @@ const SETTINGS = [
   ["allowed-ips", "What goes through the VPN", "0.0.0.0/0, ::/0"],
   ["mtu", "MTU, or auto", "auto"],
   ["keepalive", "Keepalive in seconds, or off", "25"],
+  ["warn-unused", "Warn about devices unused for these days, or off", "60"],
+  ["warn-keys", "Warn about keys older than these days, or off", "365"],
 ];
 
 function settings() {
@@ -303,7 +307,7 @@ function settings() {
       el(
         "p",
         { className: "muted" },
-        "New and rotated devices get this. The ones you already have don't change.",
+        "New and rotated devices get this. The ones you already have don't change, except for the warnings.",
       ),
       SETTINGS.map(([, label], i) => el("label", {}, label, inputs[i])),
       error,
@@ -473,6 +477,19 @@ function deviceDialog(key) {
       ]),
     ),
     error,
+    d.unused !== null &&
+      el(
+        "p",
+        { className: "notice" },
+        `It hasn't connected in ${d.unused} days. If nobody needs it, pause or remove it: its keys still open the VPN.`,
+      ),
+    d.oldKeys !== null &&
+      d.newKeys === null &&
+      el(
+        "p",
+        { className: "notice" },
+        `Its keys are ${d.oldKeys} days old. You can change them with New keys, without cutting it.`,
+      ),
     d.newKeys !== null &&
       el(
         "p",

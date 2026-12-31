@@ -158,6 +158,9 @@ apart from the three programs above. The library has all the logic so that anoth
   `oxiwg-server watch` calls it every 2 seconds, in a systemd service (`watcher.rs`) that `commit` starts
   when something can become due and that disables itself when nothing can. Undoing one of these changes
   writes it in `held.json`, so that it doesn't happen again at once.
+- **Last seen.** `history.rs` keeps in `history.json` when each device was seen, since WireGuard forgets it
+  when the interface starts. Each look at the devices updates it. A device only counts as unused for the
+  time in which its connections couldn't have been missed.
 - **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
 - Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
 

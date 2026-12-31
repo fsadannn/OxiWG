@@ -190,6 +190,17 @@ check "expired: it can't be resumed" not server resume ana
 server expire ana never
 server resume ana
 check "without a date: it comes back" within 30 reaches dev1
+server list > /dev/null
+disconnect dev1
+wg-quick down wg0 > /dev/null 2>&1
+wg-quick up wg0 > /dev/null 2>&1
+check "after a restart: list knows when it was last seen" sh -c "'$program' -i wg0 list | grep -q 'ana .*seen just now'"
+# As if months had gone by.
+sed -Ei 's/"(known|allowed|seen|since)":[0-9]+/"\1":1780000000/g' /var/lib/oxiwg-server/wg0/history.json
+check "unused: list says so" sh -c "'$program' -i wg0 list | grep -q 'ana .*UNUSED for [0-9]* days'"
+connect dev1 ana5
+check "used again: it connects" within 10 reaches dev1
+check "used again: no warning" sh -c "! '$program' -i wg0 list | grep -q 'ana .*UNUSED'"
 server pause --person caro
 check "paused by person" stays_out dev1
 

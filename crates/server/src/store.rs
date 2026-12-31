@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
+use crate::history::History;
 use crate::settings::Settings;
 
 /// Automatic backups kept for each interface.
@@ -237,6 +238,24 @@ impl Store {
         write(
             &self.held_path(),
             &serde_json::to_string(held).expect("plain data"),
+        )
+    }
+
+    fn history_path(&self) -> PathBuf {
+        self.dir.join("history.json")
+    }
+
+    /// Starts over if it can't be read: it is only for warnings.
+    pub fn history(&self) -> History {
+        let text = read(&self.history_path()).unwrap_or_default();
+        serde_json::from_str(&text).unwrap_or_default()
+    }
+
+    pub fn save_history(&self, history: &History) -> Result<()> {
+        self.create()?;
+        write(
+            &self.history_path(),
+            &serde_json::to_string(history).expect("plain data"),
         )
     }
 

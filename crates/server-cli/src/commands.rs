@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use oxiwg_server::{Admin, Applied, Details, Plan, Settings, Status};
 
@@ -44,6 +44,7 @@ server:
   setup --endpoint <host[:port]>  public name or address of this server
         --dns <ip,...>|none   --allowed-ips <net,...>   --mtu <n>|auto
         --keepalive <seconds>|off   --save-config off
+        --warn-unused <days>|off   --warn-keys <days>|off   when `list` warns about a device
   panel [--port <n>]        web panel, only for this SSH session (port 8765):
                             ssh -t -L 8765:127.0.0.1:8765 <server> sudo oxiwg-server panel
 
@@ -302,7 +303,13 @@ fn watch(admin: &Admin, once: bool) -> Result {
         }
         admin.nothing_due()
     };
+    let mut remembered = None;
     loop {
+        // While it runs anyway: every hour, what `list` would write down.
+        if remembered.is_none_or(|t: Instant| t.elapsed() > Duration::from_secs(3_600)) {
+            let _ = admin.remember();
+            remembered = Some(Instant::now());
+        }
         match act() {
             Ok(true) => return Ok(()),
             Ok(false) if once => return Ok(()),
@@ -333,6 +340,8 @@ fn setup(args: &Args) -> Result {
         "--allowed-ips",
         "--mtu",
         "--keepalive",
+        "--warn-unused",
+        "--warn-keys",
         "--save-config",
         "--dry-run",
         "--yes",
@@ -340,7 +349,15 @@ fn setup(args: &Args) -> Result {
     let admin = admin(args)?;
     let old = admin.settings().map_err(hint_root)?;
     let mut new = old.clone();
-    for option in ["--endpoint", "--dns", "--allowed-ips", "--mtu", "--keepalive"] {
+    for option in [
+        "--endpoint",
+        "--dns",
+        "--allowed-ips",
+        "--mtu",
+        "--keepalive",
+        "--warn-unused",
+        "--warn-keys",
+    ] {
         if let Some(value) = args.option(option) {
             new.set(&option[2..], value)?;
         }

@@ -29,6 +29,10 @@ impl Live for Rc<Fake> {
         Ok(Some(Key([5; 32])))
     }
 
+    fn run(&self, _: &str) -> String {
+        "first".into()
+    }
+
     fn apply(&self, _: &str, _: Option<&str>, step: &Step) -> Result<()> {
         let mut left = self.fail_after.borrow_mut();
         match &mut *left {
@@ -642,4 +646,41 @@ fn devices_of_a_person_go_together() {
     assert_eq!(s.live_keys(), [key(ANA)]);
     assert!(!s.text().contains(&new.to_string()) && !s.text().contains("Caro"));
     assert!(s.admin.plan_remove_person("Caro").is_err());
+}
+
+#[test]
+fn warns_about_unused_devices_and_old_keys() {
+    let s = Server::new();
+    let ana = || s.admin.overview().unwrap().devices[0].clone();
+    s.connect(key(ANA));
+    let seen = ana().seen.unwrap();
+    assert!(ana().is_connected(SystemTime::now()));
+    // Paused, the interface forgets it. This tool doesn't.
+    s.make(s.admin.plan_pause("Ana"));
+    s.make(s.admin.plan_resume("Ana"));
+    let near = |a: SystemTime| a.duration_since(seen).unwrap_or_default() < Duration::from_secs(5);
+    assert!(near(ana().seen.unwrap()) && !ana().is_connected(SystemTime::now()));
+    assert_eq!((ana().unused, ana().old_keys), (None, None));
+
+    // As if it had been a while.
+    let path = s.dir.join("state/history.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let mut history: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for field in ["known", "allowed", "seen"] {
+        history["devices"][ANA][field] = (store::now() - 70 * 86_400).into();
+    }
+    history["since"] = 0.into();
+    fs::write(&path, history.to_string()).unwrap();
+    assert_eq!((ana().unused, ana().old_keys), (Some(70), None));
+    let mut settings = s.admin.settings().unwrap();
+    settings.set("warn-unused", "off").unwrap();
+    settings.set("warn-keys", "30").unwrap();
+    s.admin.save_settings(&settings).unwrap();
+    assert_eq!((ana().unused, ana().old_keys), (None, Some(70)));
+    s.make(s.admin.plan_rotate("Ana"));
+    assert_eq!(ana().old_keys, None);
+
+    // It is only for warnings: broken, it starts over.
+    fs::write(&path, "{").unwrap();
+    assert_eq!(ana().unused, None);
 }

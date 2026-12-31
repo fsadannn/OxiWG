@@ -73,6 +73,8 @@ pub trait Live: fmt::Debug {
     fn peers(&self, interface: &str) -> Result<Option<Vec<LivePeer>>>;
     /// The interface's public key.
     fn public_key(&self, interface: &str) -> Result<Option<Key>>;
+    /// Something that changes each time the interface starts, or empty if it can't be told.
+    fn run(&self, interface: &str) -> String;
     /// `table` is `Table` from the `.conf`.
     fn apply(&self, interface: &str, table: Option<&str>, step: &Step) -> Result<()>;
     /// Whether `oxiwg-server watch` is running for this interface.
@@ -205,6 +207,14 @@ impl Live for WgTools {
             .trim()
             .parse()
             .ok())
+    }
+
+    fn run(&self, interface: &str) -> String {
+        // The number of an interface isn't used again until the system restarts.
+        let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
+        let boot = read("/proc/sys/kernel/random/boot_id");
+        let index = read(&format!("/sys/class/net/{interface}/ifindex"));
+        format!("{} {}", boot.trim(), index.trim())
     }
 
     fn apply(&self, interface: &str, table: Option<&str>, step: &Step) -> Result<()> {

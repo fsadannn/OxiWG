@@ -3286,7 +3286,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ipnet",
  "oxiwg-config",
@@ -3300,7 +3300,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "oxiwg-server",
  "oxiwg-server-panel",
@@ -3310,7 +3310,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-server-panel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "httparse",
  "oxiwg-config",

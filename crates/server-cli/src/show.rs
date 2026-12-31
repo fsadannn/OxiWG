@@ -4,10 +4,6 @@ use std::time::{Duration, SystemTime};
 
 use oxiwg_server::{Backup, Device, Overview, Settings, Status, utc_time};
 
-/// WireGuard renews the session every two minutes while there is traffic; after three, the
-/// device is not connected.
-const CONNECTED: Duration = Duration::from_secs(180);
-
 /// There is no systemd, or its service was turned off.
 pub const UNATTENDED: &str = "Nothing is running to switch devices to their new keys and to pause the ones that \
      expire: leave `oxiwg-server watch` running.";
@@ -55,10 +51,10 @@ fn state(d: &Device, up: bool, now: SystemTime) -> String {
         Status::OnlyRunning => return "running, not in the file".into(),
         Status::Active => {}
     }
-    match d.last_seen().map(|t| now.duration_since(t).unwrap_or_default()) {
-        Some(e) if e < CONNECTED => "connected".into(),
+    match d.seen.map(|t| now.duration_since(t).unwrap_or_default()) {
+        _ if d.is_connected(now) => "connected".into(),
         Some(e) => format!("seen {}", ago(e)),
-        None if up => "not seen since start".into(),
+        None if up => "not seen yet".into(),
         None => "-".into(),
     }
 }
@@ -127,6 +123,12 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
         if d.new_keys.is_some() {
             line += ", new keys not used yet";
         }
+        if let Some(days) = d.unused {
+            line += &format!(", UNUSED for {days} days");
+        }
+        if let Some(days) = d.old_keys {
+            line += &format!(", keys {days} days old");
+        }
         if d.has_preshared_key == Some(false) {
             line += ", no preshared key";
         }
@@ -136,6 +138,12 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
     let count = |f: &dyn Fn(&&Device) -> bool| o.devices.iter().filter(f).count();
     if o.unattended {
         out += &format!("\n{UNATTENDED}\n");
+    }
+    if count(&|d| d.unused.is_some()) > 0 {
+        out += "\nIf nobody needs an unused device, pause or remove it: its keys still open the VPN.\n";
+    }
+    if count(&|d| d.old_keys.is_some()) > 0 {
+        out += "\nChange old keys with `rotate <device> --keep-old`, which doesn't cut the device.\n";
     }
     if count(&|d| d.has_preshared_key == Some(false)) > 0 {
         out += "\nDevices without a preshared key get one when you rotate them.\n";
@@ -162,9 +170,10 @@ pub fn settings(s: &Settings, listen_port: Option<u16>) -> String {
         (Some(e), _) => e.to_string(),
         (None, _) => "not set (--endpoint)".into(),
     };
+    let days = |n: u16| if n == 0 { "off".into() } else { format!("{n} days") };
     format!(
         "New devices get:\n  endpoint     {endpoint}\n  dns          {}\n  allowed-ips  {}\n  mtu          {}\n  \
-         keepalive    {}\n",
+         keepalive    {}\nWarnings:\n  warn-unused  {}\n  warn-keys    {}\n",
         none(list(&s.dns)),
         list(&s.allowed_ips),
         s.mtu.map_or("auto".into(), |m| m.to_string()),
@@ -173,6 +182,8 @@ pub fn settings(s: &Settings, listen_port: Option<u16>) -> String {
         } else {
             format!("{} s", s.keepalive)
         },
+        days(s.warn_unused),
+        days(s.warn_keys),
     )
 }
 
