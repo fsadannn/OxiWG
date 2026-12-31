@@ -44,7 +44,10 @@ connect() {
   disconnect "$1"
   mkdir -p "$work/$1"
   cp "$work/$2" "$work/$1/wg-$1.conf"
-  in_dev "$1" wg-quick up "$work/$1/wg-$1.conf" > /dev/null 2>&1
+  if ! in_dev "$1" wg-quick up "$work/$1/wg-$1.conf" > "$work/up" 2>&1; then
+    bad "the VPN of $1 starts"
+    cat "$work/up"
+  fi
 }
 disconnect() {
   in_dev "$1" ip link del "wg-$1" 2> /dev/null
@@ -66,7 +69,8 @@ for dev in dev1 dev2; do
   ip -n "$dev" addr add "192.0.2.$((i * 4 + 2))/30" dev eth0
   ip -n "$dev" link set eth0 up
   ip -n "$dev" link set lo up
-  ip -n "$dev" route add default via "192.0.2.$((i * 4 + 1))"
+  # Only the server's public address: with a default route, 10.8.0.1 would answer outside the VPN too.
+  ip -n "$dev" route add 198.51.100.1 via "192.0.2.$((i * 4 + 1))"
   i=$((i + 1))
 done
 ip addr add 198.51.100.1/32 dev lo
@@ -93,6 +97,7 @@ elif [ "${WIREGUARD_GO:-}" = 1 ]; then
 else
   bad "wg0 uses the kernel's WireGuard"
 fi
+check "without the VPN, a device doesn't reach the server's address in it" not reaches dev1
 server setup --endpoint 198.51.100.1 --dns none --allowed-ips 10.8.0.0/24 > /dev/null
 
 # --- Devices ---
