@@ -17,13 +17,14 @@ It has its own versions, apart from the OxiWG client: on the
 for ARM, [build it](DEVELOPMENT.md#server-tool-cargo-xtask-dist-server)):
 
 ```sh
-curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.2.0/oxiwg-server-linux-x64.tar.gz
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.3.0/oxiwg-server-linux-x64.tar.gz
 tar -xzf oxiwg-server-linux-x64.tar.gz
 sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 ```
 
 It needs `wireguard-tools` and `iproute2`, which a server with `wg-quick` already has. To update it, do
-the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server` and, if you don't want the backups,
+the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server`,
+`/etc/systemd/system/oxiwg-server-rotations@.service` if it is there and, if you don't want the backups,
 `/var/lib/oxiwg-server`.
 
 ## First steps
@@ -96,6 +97,29 @@ sudo oxiwg-server remove ana
   a device that had none (`list` marks them).
 - A paused device keeps its address. After `resume`, it may take around 15 seconds to connect again.
 - If a command would disconnect the device you are connected through, it warns you first.
+
+### New keys without cutting the device
+
+`rotate` cuts the device at once, which is what you want if it was lost. To change the keys of one that is in
+use, for example a friend's, keep the old ones for a while:
+
+```sh
+sudo oxiwg-server rotate ana-phone --keep-old
+sudo oxiwg-server rotate ana-phone --cancel     # changed your mind: discard the new keys
+```
+
+1. You get the new QR code or file. The device goes on working with the configuration it has.
+2. When it connects with the new one, the server gives it the same address and removes the old keys. The
+   first time, that takes around 2 seconds.
+
+There is no time limit, and a device that only disconnects doesn't lose its old keys. Meanwhile, `list` says
+_new keys not used yet_. Whoever gets the new configuration takes the device's place, so send it as you
+would a password.
+
+WireGuard gives each address to a single device, so something has to notice that the new keys are in use. It
+is a small systemd service, `oxiwg-server-rotations@wg0`, that starts with `--keep-old` (also after a
+restart of the server) and turns itself off when no device is waiting. On a server without systemd, leave
+`sudo oxiwg-server finish-rotations --wait` running until the device connects.
 
 ## Backups
 

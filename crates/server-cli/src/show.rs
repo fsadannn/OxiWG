@@ -100,6 +100,9 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
             // Seen from the device.
             line += &format!(", down {}, up {}", bytes(l.sent), bytes(l.received));
         }
+        if d.new_keys.is_some() {
+            line += ", new keys not used yet";
+        }
         if d.has_preshared_key == Some(false) {
             line += ", no preshared key";
         }
@@ -107,6 +110,10 @@ pub fn overview(interface: &str, o: &Overview, now: SystemTime) -> String {
         out.push('\n');
     }
     let count = |f: &dyn Fn(&&Device) -> bool| o.devices.iter().filter(f).count();
+    if o.unattended_rotations {
+        out +=
+            "\nRun `oxiwg-server finish-rotations --wait` so that devices can connect with their new keys.\n";
+    }
     if count(&|d| d.has_preshared_key == Some(false)) > 0 {
         out += "\nDevices without a preshared key get one when you rotate them.\n";
     }

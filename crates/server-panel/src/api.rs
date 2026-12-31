@@ -23,6 +23,7 @@ struct Input {
     ip: String,
     backup: String,
     force: bool,
+    keep_old: bool,
     settings: Vec<(String, String)>,
 }
 
@@ -58,6 +59,8 @@ fn change(admin: &Admin, action: &str, input: &Input) -> Result<Option<Value>, O
             let ips = ips.map_err(|_| Error::Refused(format!("`{}` is not an address", input.ip)))?;
             admin.plan_add(&input.name, &ips)?
         }
+        "rotate" if input.keep_old => admin.plan_rotate_keeping_old(&input.device)?,
+        "cancel-rotation" => admin.plan_cancel_rotation(&input.device)?,
         "rotate" => admin.plan_rotate(&input.device)?,
         "pause" => admin.plan_pause(&input.device)?,
         "resume" => admin.plan_resume(&input.device)?,
@@ -121,6 +124,7 @@ fn state(admin: &Admin, ssh: Option<IpAddr>) -> Result<Value, Error> {
         "up": overview.up,
         "addresses": overview.addresses,
         "port": overview.listen_port,
+        "unattendedRotations": overview.unattended_rotations,
         "savesConfig": overview.saves_config,
         "devices": devices,
         "backups": backups,
@@ -154,6 +158,7 @@ fn device(d: &Device, ssh: Option<IpAddr>, now: SystemTime) -> Value {
         "down": live.map_or(0, |l| l.sent),
         "up": live.map_or(0, |l| l.received),
         "keysSince": d.keys_since,
+        "newKeys": d.new_keys,
         "presharedKey": d.has_preshared_key,
         "thisSession": ssh.as_ref().is_some_and(has),
     })

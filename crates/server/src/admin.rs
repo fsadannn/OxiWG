@@ -19,6 +19,8 @@ const STATE_DIR: &str = "/var/lib/oxiwg-server";
 /// Shortest start of a public key that names a device.
 const MIN_KEY_PREFIX: usize = 4;
 const MAX_NAME: usize = 64;
+/// How the action of [`Admin::plan_finish_rotations`] starts.
+const FINISH: &str = "switch to the new keys of";
 
 /// Manages one interface of the server.
 #[derive(Debug)]
@@ -77,6 +79,8 @@ pub struct Device {
     pub allowed_ips: Vec<IpNet>,
     /// `YYYY-MM-DD`, if this tool made the keys.
     pub keys_since: Option<String>,
+    /// It has other keys, made this day, that take over as soon as it connects with them.
+    pub new_keys: Option<String>,
     /// `None` for a peer that is only on the running interface.
     pub has_preshared_key: Option<bool>,
     pub status: Status,
@@ -90,6 +94,8 @@ pub struct Overview {
     pub addresses: Vec<IpNet>,
     pub listen_port: Option<u16>,
     pub saves_config: bool,
+    /// Some device has new keys, but nothing is waiting for it to connect with them.
+    pub unattended_rotations: bool,
     pub devices: Vec<Device>,
 }
 
@@ -229,9 +235,12 @@ impl Admin {
         let live = self.live_peers()?;
         let up = self.live.as_ref().map(|_| live.is_some());
         let mut rest = live.clone().unwrap_or_default();
-        let mut devices: Vec<Device> = doc
-            .peers
-            .iter()
+        rest.retain(|l| {
+            !doc.peers
+                .iter()
+                .any(|p| p.public_key == l.public_key && is_new_keys(&doc, p))
+        });
+        let mut devices: Vec<Device> = devices(&doc)
             .map(|p| {
                 let live_peer = rest
                     .iter()
@@ -248,6 +257,7 @@ impl Admin {
                     public_key: p.public_key,
                     allowed_ips: p.allowed_ips.clone(),
                     keys_since: p.keys_since.clone(),
+                    new_keys: new_keys(&doc, p).map(|n| n.keys_since.clone().unwrap_or_default()),
                     has_preshared_key: Some(p.preshared_key.is_some()),
                     status,
                     live: live_peer,
@@ -259,6 +269,7 @@ impl Admin {
             public_key: l.public_key,
             allowed_ips: l.allowed_ips.clone(),
             keys_since: None,
+            new_keys: None,
             has_preshared_key: None,
             status: Status::OnlyRunning,
             live: Some(l),
@@ -267,6 +278,10 @@ impl Admin {
             up,
             listen_port: doc.interface.listen_port,
             saves_config: doc.interface.saves_config(),
+            unattended_rotations: match &self.live {
+                Some(live) => has_new_keys(&doc) && !live.is_watching(&self.interface),
+                None => false,
+            },
             addresses: doc.interface.addresses,
             devices,
         })
@@ -330,7 +345,8 @@ impl Admin {
     pub fn plan_remove(&self, device: &str) -> Result<Plan> {
         let (before, doc) = self.open()?;
         let peer = find(&doc, device)?;
-        let new = doc.remove_peer(peer)?;
+        let new = without_new_keys(&doc, peer)?;
+        let new = new.remove_peer(by_key(&new, &peer.public_key)?)?;
         Ok(self.plan(format!("remove {}", label(peer)), before, &doc, &new))
     }
 
@@ -341,7 +357,10 @@ impl Admin {
         if peer.paused {
             return Err(Error::refused(format!("{} is already paused", label(peer))));
         }
-        let new = doc.pause_peer(peer)?;
+        let mut new = doc.pause_peer(peer)?;
+        if let Some(next) = new_keys(&new, peer) {
+            new = new.pause_peer(next)?;
+        }
         Ok(self.plan(format!("pause {}", label(peer)), before, &doc, &new))
     }
 
@@ -351,15 +370,33 @@ impl Admin {
         if !peer.paused {
             return Err(Error::refused(format!("{} is not paused", label(peer))));
         }
-        let new = doc.resume_peer(peer)?;
+        let mut new = doc.resume_peer(peer)?;
+        if let Some(next) = new_keys(&new, peer) {
+            new = new.resume_peer(next)?;
+        }
         Ok(self.plan(format!("resume {}", label(peer)), before, &doc, &new))
     }
 
     /// New keys for a device, with the same addresses. The old keys stop working at once.
     pub fn plan_rotate(&self, device: &str) -> Result<Plan> {
+        self.rotate(device, false)
+    }
+
+    /// Like [`Admin::plan_rotate`], but the old keys keep working until the device connects with
+    /// the new ones ([`Admin::plan_finish_rotations`]).
+    pub fn plan_rotate_keeping_old(&self, device: &str) -> Result<Plan> {
+        self.rotate(device, true)
+    }
+
+    fn rotate(&self, device: &str, keep_old: bool) -> Result<Plan> {
         let (before, doc) = self.open()?;
         let peer = find(&doc, device)?;
         let name = label(peer);
+        if keep_old && peer.paused {
+            return Err(Error::refused(format!(
+                "{name} is paused, so there is no connection to keep: rotate it without keeping the old keys"
+            )));
+        }
         let ips = addresses::own(&doc.interface.addresses, &peer.allowed_ips);
         if ips.is_empty() {
             return Err(Error::refused(format!(
@@ -367,12 +404,89 @@ impl Admin {
             )));
         }
         let keys = NewKeys::generate()?;
-        let new = doc.rotate_peer(peer, &keys.private.public_key(), &keys.preshared, &today())?;
+        let (public_key, preshared) = (keys.private.public_key(), &keys.preshared);
+        // Keys from an earlier rotation that were never used.
+        let new = without_new_keys(&doc, peer)?;
+        let (new, action) = {
+            let peer = by_key(&new, &peer.public_key)?;
+            if keep_old {
+                let new = new.add_new_keys(peer, &public_key, preshared, &today())?;
+                (new, format!("rotate {name}, keeping the old keys for now"))
+            } else {
+                let new = new.rotate_peer(peer, &public_key, preshared, &today())?;
+                (new, format!("rotate {name}"))
+            }
+        };
         let client = self.client(&doc, &name, ips, &keys)?;
         Ok(Plan {
             client: Some(client),
-            ..self.plan(format!("rotate {name}"), before, &doc, &new)
+            ..self.plan(action, before, &doc, &new)
         })
+    }
+
+    /// Discards new keys that the device hasn't used yet; it stays with the ones it has.
+    pub fn plan_cancel_rotation(&self, device: &str) -> Result<Plan> {
+        let (before, doc) = self.open()?;
+        let peer = find(&doc, device)?;
+        if new_keys(&doc, peer).is_none() {
+            return Err(Error::refused(format!(
+                "{} has no new keys waiting to be used",
+                label(peer)
+            )));
+        }
+        let new = without_new_keys(&doc, peer)?;
+        Ok(self.plan(
+            format!("discard the new keys of {}", label(peer)),
+            before,
+            &doc,
+            &new,
+        ))
+    }
+
+    /// Moves the devices that have connected with their new keys to them, with the addresses
+    /// they had, and removes the old keys. `None` if there are none.
+    pub fn plan_finish_rotations(&self) -> Result<Option<Plan>> {
+        let (before, doc) = self.open()?;
+        let live = self.live_peers()?.unwrap_or_default();
+        // Nobody used these keys before, so any handshake is the device connecting with them.
+        let connected = |p: &Peer| {
+            let handshake = |l: &LivePeer| l.public_key == p.public_key && l.last_handshake.is_some();
+            !p.paused && live.iter().any(handshake)
+        };
+        let mut new = Document::parse(&before)?;
+        let mut names = Vec::new();
+        for peer in devices(&doc) {
+            let Some(next) = new_keys(&doc, peer).filter(|n| connected(n)) else {
+                continue;
+            };
+            let preshared = next.preshared_key.ok_or_else(|| {
+                Error::refused(format!("the new keys of {} have no PresharedKey", label(peer)))
+            })?;
+            let since = next.keys_since.clone().unwrap_or_else(today);
+            new = without_new_keys(&new, peer)?;
+            let old = by_key(&new, &peer.public_key)?;
+            new = new.rotate_peer(old, &next.public_key, &preshared, &since)?;
+            names.push(label(peer));
+        }
+        if names.is_empty() {
+            return Ok(None);
+        }
+        let action = format!("{FINISH} {}", names.join(", "));
+        Ok(Some(self.plan(action, before, &doc, &new)))
+    }
+
+    /// Whether no device has new keys left to use. If so, what waits for them is turned off.
+    pub fn rotations_done(&self) -> Result<bool> {
+        // With the lock, so that it isn't turned off just when a new rotation turns it on.
+        let _lock = self.store().lock()?;
+        if has_new_keys(&Document::parse(&store::read(&self.conf)?)?) {
+            return Ok(false);
+        }
+        match &self.live {
+            Some(live) if live.is_watching(&self.interface) => live.watch(&self.interface, false)?,
+            _ => {}
+        }
+        Ok(true)
     }
 
     pub fn plan_rename(&self, device: &str, name: &str) -> Result<Plan> {
@@ -465,11 +579,26 @@ impl Admin {
         if plan.undo {
             store.pop()?;
         }
+        self.watch_new_keys(plan);
         Ok(match (&self.live, up) {
             (None, _) => Applied::FileOnly,
             (Some(_), false) => Applied::InterfaceDown,
             (Some(_), true) => Applied::Live,
         })
+    }
+
+    /// If the change left a device with new keys to use, starts what waits for it to connect with
+    /// them. If it can't, [`Overview::unattended_rotations`] tells.
+    fn watch_new_keys(&self, plan: &Plan) {
+        // Who undoes the switch wants the old keys back, and it would happen again at once.
+        let brought_back = plan.undo && plan.action.contains(FINISH);
+        if let Some(live) = &self.live
+            && !brought_back
+            && plan.before != plan.after
+            && Document::parse(&plan.after).is_ok_and(|doc| has_new_keys(&doc))
+        {
+            let _ = live.watch(&self.interface, true);
+        }
     }
 
     /// Applies the steps, or takes back the ones that worked.
@@ -616,6 +745,42 @@ fn steps(old: &Document, new: &Document) -> Vec<Step> {
     steps
 }
 
+/// Whether this peer is only the next keys of another one.
+fn is_new_keys(doc: &Document, peer: &Peer) -> bool {
+    peer.new_keys_for
+        .is_some_and(|k| k != peer.public_key && doc.peers.iter().any(|p| p.public_key == k))
+}
+
+/// The peers that are a device each.
+fn devices(doc: &Document) -> impl Iterator<Item = &Peer> {
+    doc.peers.iter().filter(|p| !is_new_keys(doc, p))
+}
+
+/// The keys that `peer` will have once it connects with them.
+fn new_keys<'a>(doc: &'a Document, peer: &Peer) -> Option<&'a Peer> {
+    doc.peers
+        .iter()
+        .find(|p| p.new_keys_for == Some(peer.public_key) && is_new_keys(doc, p))
+}
+
+fn has_new_keys(doc: &Document) -> bool {
+    doc.peers.iter().any(|p| is_new_keys(doc, p))
+}
+
+/// The file without the keys that `peer` hasn't used yet.
+fn without_new_keys(doc: &Document, peer: &Peer) -> Result<Document> {
+    let mut new = doc.edited(|_| {})?;
+    while let Some(next) = new_keys(&new, peer) {
+        new = new.remove_peer(next)?;
+    }
+    Ok(new)
+}
+
+fn by_key<'a>(doc: &'a Document, key: &Key) -> Result<&'a Peer> {
+    let found = doc.peers.iter().find(|p| p.public_key == *key);
+    found.ok_or_else(|| Error::NoSuchDevice(key.to_string()))
+}
+
 /// How a peer is called in messages.
 fn label(peer: &Peer) -> String {
     peer.name
@@ -631,7 +796,7 @@ fn find<'a>(doc: &'a Document, device: &str) -> Result<&'a Peer> {
         [peer] => Ok(Some(peer)),
         _ => Err(Error::Ambiguous(device.to_owned())),
     };
-    let by = |test: &dyn Fn(&Peer) -> bool| only(doc.peers.iter().filter(|p| test(p)).collect());
+    let by = |test: &dyn Fn(&Peer) -> bool| only(devices(doc).filter(|p| test(p)).collect());
     if let Some(p) = by(&|p| p.name.as_deref().is_some_and(|n| same_name(n, device)))? {
         return Ok(p);
     }

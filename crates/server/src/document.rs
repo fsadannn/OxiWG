@@ -14,6 +14,8 @@ use crate::error::{Error, Result};
 const PAUSED: &str = "#paused# ";
 const NAME: &str = "Name";
 const KEYS_SINCE: &str = "KeysSince";
+/// In a [`Peer`] that only holds the next keys of another one: the public key of that one.
+const NEW_KEYS_FOR: &str = "NewKeysFor";
 
 /// Settings `wg` and `wg-quick` know. A comment that sets one is a setting someone turned off,
 /// not a description.
@@ -83,6 +85,8 @@ pub(crate) struct Peer {
     /// `YYYY-MM-DD` from `# KeysSince = …`.
     pub keys_since: Option<String>,
     keys_since_line: Option<usize>,
+    /// This is not another device but new keys for the one with this key.
+    pub new_keys_for: Option<Key>,
 }
 
 enum Line<'a> {
@@ -204,6 +208,7 @@ struct Notes {
     name_line: Option<usize>,
     keys_since: Option<String>,
     keys_since_line: Option<usize>,
+    new_keys_for: Option<Key>,
     /// A free-form comment that looks like the name.
     guess: Option<String>,
 }
@@ -231,6 +236,10 @@ impl Notes {
                 if key.eq_ignore_ascii_case(KEYS_SINCE) && notes.keys_since_line.is_none() {
                     notes.keys_since = Some(value);
                     notes.keys_since_line = Some(i);
+                    continue;
+                }
+                if key.eq_ignore_ascii_case(NEW_KEYS_FOR) {
+                    notes.new_keys_for = value.parse().ok();
                     continue;
                 }
             }
@@ -370,6 +379,7 @@ impl Document {
                 name_line: notes.name_line,
                 keys_since: notes.keys_since,
                 keys_since_line: notes.keys_since_line,
+                new_keys_for: notes.new_keys_for,
             });
         }
 
@@ -392,7 +402,7 @@ impl Document {
     }
 
     /// Same document after `edit`, parsed again.
-    fn edited(&self, edit: impl FnOnce(&mut Vec<String>)) -> Result<Self> {
+    pub fn edited(&self, edit: impl FnOnce(&mut Vec<String>)) -> Result<Self> {
         let mut lines = self.lines.clone();
         edit(&mut lines);
         Self::from_lines(lines)
@@ -407,6 +417,27 @@ impl Document {
         today: &str,
     ) -> Result<Self> {
         let ips: Vec<String> = allowed_ips.iter().map(ToString::to_string).collect();
+        self.append_peer(&[
+            format!("# {NAME} = {name}"),
+            format!("# {KEYS_SINCE} = {today}"),
+            format!("PublicKey = {public_key}"),
+            format!("PresharedKey = {preshared_key}"),
+            format!("AllowedIPs = {}", ips.join(", ")),
+        ])
+    }
+
+    /// New keys for `peer`, which keeps the ones it has. They can connect but have no address:
+    /// WireGuard gives each address to a single peer.
+    pub fn add_new_keys(&self, peer: &Peer, public_key: &Key, preshared: &Key, today: &str) -> Result<Self> {
+        self.append_peer(&[
+            format!("# {NEW_KEYS_FOR} = {}", peer.public_key),
+            format!("# {KEYS_SINCE} = {today}"),
+            format!("PublicKey = {public_key}"),
+            format!("PresharedKey = {preshared}"),
+        ])
+    }
+
+    fn append_peer(&self, settings: &[String]) -> Result<Self> {
         self.edited(|lines| {
             if let Some(last) = lines.last_mut() {
                 if !last.ends_with('\n') {
@@ -416,16 +447,8 @@ impl Document {
                     lines.push(self.eol.to_owned());
                 }
             }
-            for line in [
-                "[Peer]".to_owned(),
-                format!("# {NAME} = {name}"),
-                format!("# {KEYS_SINCE} = {today}"),
-                format!("PublicKey = {public_key}"),
-                format!("PresharedKey = {preshared_key}"),
-                format!("AllowedIPs = {}", ips.join(", ")),
-            ] {
-                lines.push(line + self.eol);
-            }
+            lines.push(format!("[Peer]{}", self.eol));
+            lines.extend(settings.iter().map(|line| format!("{line}{}", self.eol)));
         })
     }
 

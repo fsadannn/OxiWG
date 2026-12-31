@@ -18,6 +18,7 @@ mod error;
 mod live;
 mod settings;
 mod store;
+mod watcher;
 
 pub use admin::{Admin, Applied, ClientConfig, Device, Overview, Plan, Status};
 pub use document::redact;

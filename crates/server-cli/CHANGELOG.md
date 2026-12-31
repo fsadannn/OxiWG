@@ -3,12 +3,20 @@
 What changes for people who use `oxiwg-server`, newest version first. The client has
 [its own](../../CHANGELOG.md).
 
+## [0.3.0]
+
+- **New keys without cutting the device.** `oxiwg-server rotate <device> --keep-old`, and _New keys_ in the
+  panel, leave the old keys working until the device connects with the new ones. Then it gets the address
+  it had and the old keys stop working, all on its own. See the
+  [guide](https://github.com/fsadannn/OxiWG/blob/main/docs/server.md#new-keys-without-cutting-the-device).
+- `rotate <device> --cancel` discards new keys that the device hasn't used yet.
+
 ## [0.2.0]
 
 - **Web panel.** `oxiwg-server panel` opens a page to do the same as the commands from a browser, on a
   phone too: devices, QR codes, backups and settings. It is only reachable through your SSH connection,
   needs the link it prints, and closes with the session. See the
-  [guide](../../docs/server.md#web-panel).
+  [guide](https://github.com/fsadannn/OxiWG/blob/main/docs/server.md#web-panel).
 - Programs for x64 only.
 
 ## [0.1.0]

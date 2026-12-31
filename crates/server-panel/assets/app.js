@@ -154,6 +154,11 @@ function render() {
       button("Turn SaveConfig off", "primary", () => attempt(() => change("stop-saving"))),
     ]);
   }
+  if (state.unattendedRotations) {
+    notices.push([
+      "Devices with new keys can't connect until this runs on the server: oxiwg-server finish-rotations --wait",
+    ]);
+  }
   if (!state.settings.endpoint && tab !== "settings") {
     notices.push([
       "Before adding devices, set the public name or address of this server.",
@@ -193,6 +198,7 @@ function devices() {
           { className: "name" },
           nameOf(d),
           d.thisSession && el("span", { className: "tag" }, "this SSH session"),
+          d.newKeys !== null && el("span", { className: "tag" }, "new keys not used yet"),
         ),
         el("span", { className: `state ${kind}` }, text),
         el(
@@ -414,6 +420,7 @@ function deviceDialog(key) {
     d.endpoint && ["Connects from", d.endpoint],
     d.down + d.up > 0 && ["Traffic", `↓ ${bytes(d.down)}  ↑ ${bytes(d.up)}`],
     ["Keys made", d.keysSince || "unknown"],
+    d.newKeys !== null && ["New keys", `made ${d.newKeys}, not used yet`],
     d.presharedKey !== null && ["Preshared key", d.presharedKey ? "yes" : "no: rotate it to add one"],
     ["Public key", d.key],
   ].filter(Boolean);
@@ -447,6 +454,13 @@ function deviceDialog(key) {
       ]),
     ),
     error,
+    d.newKeys !== null &&
+      el(
+        "p",
+        { className: "notice" },
+        "The keys it has work until it connects with the new ones. If those got lost, make others with New keys.",
+        act("Discard the new keys", "", () => cancelDialog(d)),
+      ),
     inFile
       ? el(
           "div",
@@ -501,12 +515,45 @@ function renameDialog(d) {
 }
 
 function rotateDialog(d) {
+  // A paused device has no connection to keep.
+  const canKeep = d.status !== "paused";
+  const option = (value, title, text) =>
+    el(
+      "label",
+      { className: "option" },
+      el("input", { type: "radio", name: "old", value, checked: value === "keep" }),
+      el("span", {}, el("strong", {}, title), text),
+    );
+  const options = [
+    option(
+      "keep",
+      "Switch without cutting it",
+      "The keys it has work until it connects with the new ones. It keeps its address.",
+    ),
+    option("cut", "Stop the old keys now", "For a lost or stolen device. It is disconnected at once."),
+  ];
+  const keeps = () => canKeep && options[0].querySelector("input").checked;
   ask({
     title: `New keys for ${nameOf(d)}?`,
-    text: "The keys it has now stop working at once. It can't connect until it gets the new configuration.",
-    warning: cutWarning(d),
+    text: !canKeep && "The keys it has now stop working.",
+    fields: canKeep ? options : [],
+    warning:
+      d.thisSession &&
+      "You are connected to this server through this device: if you stop the old keys now, your SSH session is cut and the panel closes.",
     confirm: "Make new keys",
-    action: async () => clientDialog(await change("rotate", { device: d.key })),
+    action: async () => {
+      const keepOld = keeps();
+      return clientDialog(await change("rotate", { device: d.key, keep_old: keepOld }), keepOld);
+    },
+  });
+}
+
+function cancelDialog(d) {
+  ask({
+    title: `Discard the new keys of ${nameOf(d)}?`,
+    text: "The configuration you made last stops being valid. The device goes on with the keys it has.",
+    confirm: "Discard",
+    action: async () => void (await change("cancel-rotation", { device: d.key })),
   });
 }
 
@@ -604,7 +651,7 @@ function undoDialog(last) {
 }
 
 /** Shows a new configuration, once. Returns true: this dialog stays. */
-function clientDialog({ client }) {
+function clientDialog({ client }, keepsOld = false) {
   // WireGuard uses the file's name for the tunnel, with these characters and up to 15.
   const base = client.name.replace(/[^a-zA-Z0-9_=+.-]+/g, "-").slice(0, 15) || "wg";
   const image = `data:image/svg+xml,${encodeURIComponent(client.qr || "")}`;
@@ -622,6 +669,7 @@ function clientDialog({ client }) {
       { className: "notice" },
       "This is the only time you see it: it has the device's private key, and the server doesn't keep it.",
     ),
+    keepsOld && el("p", {}, "The old configuration works until the device connects with this one."),
     client.qr && el("img", { className: "qr", src: image, alt: "QR code with the configuration" }),
     el(
       "p",

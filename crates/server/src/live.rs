@@ -9,6 +9,7 @@ use ipnet::IpNet;
 use oxiwg_config::Key;
 
 use crate::error::{Error, Result};
+use crate::watcher;
 
 /// A peer as the running interface has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,13 +75,16 @@ pub trait Live: fmt::Debug {
     fn public_key(&self, interface: &str) -> Result<Option<Key>>;
     /// `table` is `Table` from the `.conf`.
     fn apply(&self, interface: &str, table: Option<&str>, step: &Step) -> Result<()>;
+    /// Whether `oxiwg-server finish-rotations --wait` is running for this interface.
+    fn is_watching(&self, interface: &str) -> bool;
+    fn watch(&self, interface: &str, on: bool) -> Result<()>;
 }
 
 /// The real thing. Needs root.
 #[derive(Debug, Default)]
 pub struct WgTools;
 
-fn run(program: &str, args: &[&str], stdin: Option<&str>) -> Result<String> {
+pub(crate) fn run(program: &str, args: &[&str], stdin: Option<&str>) -> Result<String> {
     let name = || format!("{program} {}", args.first().copied().unwrap_or_default());
     let fail = |message: String| Error::Command {
         command: name(),
@@ -223,6 +227,18 @@ impl Live for WgTools {
             }
             Step::AddRoute(net) => change_route(interface, table, net, true),
             Step::RemoveRoute(net) => change_route(interface, table, net, false),
+        }
+    }
+
+    fn is_watching(&self, interface: &str) -> bool {
+        watcher::is_on(interface)
+    }
+
+    fn watch(&self, interface: &str, on: bool) -> Result<()> {
+        if on {
+            watcher::start(interface)
+        } else {
+            watcher::stop(interface)
         }
     }
 }

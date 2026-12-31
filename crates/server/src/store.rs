@@ -57,6 +57,15 @@ pub(crate) fn read(path: &Path) -> Result<String> {
 /// Replaces a file in one step, so a power cut leaves either the old one or the new one. Keeps
 /// the owner and permissions; new files are only for their owner.
 pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
+    write_as(path, text, 0o600)
+}
+
+/// Like [`write`], for new files that anyone can read.
+pub(crate) fn write_public(path: &Path, text: &str) -> Result<()> {
+    write_as(path, text, 0o644)
+}
+
+fn write_as(path: &Path, text: &str, mode: u32) -> Result<()> {
     // Through a symlink, replace the file it points to and not the link.
     let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let mut temp = path.clone().into_os_string();
@@ -67,7 +76,7 @@ pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
             .create_new(true)
-            .mode(0o600)
+            .mode(mode)
             .open(&temp)?;
         if let Ok(old) = fs::metadata(path) {
             fchown(&file, Some(old.uid()), Some(old.gid()))?;

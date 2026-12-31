@@ -19,6 +19,9 @@ const FLAGS: &[&str] = &[
     "--dry-run",
     "--yes",
     "--force",
+    "--keep-old",
+    "--cancel",
+    "--wait",
     "--help",
     "--version",
 ];

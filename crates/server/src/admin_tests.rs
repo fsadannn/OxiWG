@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::rc::Rc;
@@ -17,6 +17,7 @@ struct Fake {
     steps: RefCell<Vec<Step>>,
     /// Number of steps that work before one fails, once.
     fail_after: RefCell<Option<usize>>,
+    watching: Cell<bool>,
 }
 
 impl Live for Rc<Fake> {
@@ -43,12 +44,28 @@ impl Live for Rc<Fake> {
         match step {
             Step::RemovePeer(k) => peers.retain(|p| p.public_key != *k),
             Step::SetPeer(s) => {
-                peers.retain(|p| p.public_key != s.public_key);
-                peers.push(live(s.public_key, &s.allowed_ips));
+                // Like WireGuard: an address goes to the last one that asks for it, and a peer
+                // that was there stays connected.
+                for p in peers.iter_mut() {
+                    p.allowed_ips.retain(|n| !s.allowed_ips.contains(n));
+                }
+                match peers.iter_mut().find(|p| p.public_key == s.public_key) {
+                    Some(p) => p.allowed_ips = s.allowed_ips.clone(),
+                    None => peers.push(live(s.public_key, &s.allowed_ips)),
+                }
             }
             _ => {}
         }
         self.steps.borrow_mut().push(step.clone());
+        Ok(())
+    }
+
+    fn is_watching(&self, _: &str) -> bool {
+        self.watching.get()
+    }
+
+    fn watch(&self, _: &str, on: bool) -> Result<()> {
+        self.watching.set(on);
         Ok(())
     }
 }
@@ -419,4 +436,115 @@ fn old_automatic_backups_go_away_but_named_ones_stay() {
     let backups = s.admin.backups().unwrap();
     assert_eq!(backups.len(), 51);
     assert_eq!((backups[0].id.as_str(), backups[50].id.as_str()), ("6", "mine"));
+}
+
+impl Server {
+    fn make(&self, plan: Result<Plan>) -> Plan {
+        let plan = plan.unwrap();
+        self.admin.commit(&plan).unwrap();
+        plan
+    }
+
+    /// The peer with this key connects.
+    fn connect(&self, key: Key) {
+        let mut peers = self.fake.peers.borrow_mut();
+        let peer = peers.iter_mut().flatten().find(|p| p.public_key == key);
+        peer.unwrap().last_handshake = Some(SystemTime::now());
+    }
+
+    fn ips(&self, key: Key) -> Option<Vec<IpNet>> {
+        let peers = self.fake.peers.borrow();
+        let mut peers = peers.iter().flatten();
+        peers.find(|p| p.public_key == key).map(|p| p.allowed_ips.clone())
+    }
+}
+
+/// Public key of a configuration for a device.
+fn key_in(plan: &Plan) -> Key {
+    let client: TunnelConfig = plan.client.as_ref().unwrap().text.parse().unwrap();
+    client.interface.private_key.public_key()
+}
+
+#[test]
+fn old_keys_work_until_the_device_connects_with_the_new_ones() {
+    let s = Server::new();
+    let before = s.text();
+    // Beto has a network behind, which moves along.
+    let ips = s.ips(key(BETO)).unwrap();
+    let plan = s.make(s.admin.plan_rotate_keeping_old("beto"));
+    let new = key_in(&plan);
+    assert!(plan.client.unwrap().text.contains("Address = 10.8.0.3/32"));
+    assert_eq!(s.ips(key(BETO)).unwrap(), ips);
+    assert_eq!(s.ips(new).unwrap(), []);
+    assert!(s.fake.watching.get());
+
+    // Still one device, found by its name, its address and its key.
+    let overview = s.admin.overview().unwrap();
+    assert_eq!(overview.devices.len(), 2);
+    assert!(overview.devices[1].new_keys.is_some() && overview.devices[0].new_keys.is_none());
+    assert!(!overview.unattended_rotations);
+    assert!(s.admin.plan_pause(&new.to_string()).is_err());
+
+    // The old keys connecting is no reason to drop them.
+    s.connect(key(BETO));
+    s.connect(key(ANA));
+    assert!(s.admin.plan_finish_rotations().unwrap().is_none());
+    assert!(!s.admin.rotations_done().unwrap());
+
+    s.connect(new);
+    let plan = s.admin.plan_finish_rotations().map(Option::unwrap);
+    s.make(plan);
+    assert_eq!(s.ips(new).unwrap(), ips);
+    assert_eq!(s.ips(key(BETO)), None);
+    assert!(s.admin.rotations_done().unwrap() && !s.fake.watching.get());
+    assert!(s.admin.plan_finish_rotations().unwrap().is_none());
+    let doc = Document::parse(&s.text()).unwrap();
+    assert_eq!(doc.peers.len(), 2);
+    assert_eq!(doc.peers[1].name.as_deref(), Some("Beto"));
+    assert!(doc.peers[1].preshared_key.is_some() && doc.peers[1].keys_since.is_some());
+    assert_eq!(doc.peers[1].endpoint.as_deref(), Some("203.0.113.7:4000"));
+
+    // Back to the old keys: they stay, although the new ones had connected.
+    s.make(s.admin.plan_undo(false));
+    assert_eq!(s.ips(key(BETO)).unwrap(), ips);
+    assert_eq!(s.ips(new).unwrap(), []);
+    assert!(!s.fake.watching.get() && s.admin.overview().unwrap().unattended_rotations);
+    s.make(s.admin.plan_undo(false));
+    assert_eq!(s.text(), before);
+}
+
+#[test]
+fn new_keys_follow_their_device() {
+    let s = Server::new();
+    let before = s.text();
+    let first = key_in(&s.make(s.admin.plan_rotate_keeping_old("Ana")));
+    s.make(s.admin.plan_pause("Ana"));
+    assert_eq!((s.ips(key(ANA)), s.ips(first)), (None, None));
+    assert_eq!(s.admin.overview().unwrap().devices[0].status, Status::Paused);
+    s.make(s.admin.plan_resume("Ana"));
+    assert!(s.ips(first).is_some());
+
+    // They got lost: others take their place.
+    let second = key_in(&s.make(s.admin.plan_rotate_keeping_old("Ana")));
+    assert_eq!(s.ips(first), None);
+    assert!(s.ips(second).is_some() && s.ips(key(ANA)).is_some());
+
+    s.make(s.admin.plan_cancel_rotation("Ana"));
+    assert_eq!(s.text(), before);
+    assert!(s.admin.rotations_done().unwrap());
+    assert!(s.admin.plan_cancel_rotation("Ana").is_err());
+
+    // Without keeping the old ones, only the newest work.
+    s.make(s.admin.plan_rotate_keeping_old("Ana"));
+    let last = key_in(&s.make(s.admin.plan_rotate("Ana")));
+    assert_eq!(s.live_keys().len(), 2);
+    assert!(s.ips(last).is_some());
+
+    s.make(s.admin.plan_rotate_keeping_old("Ana"));
+    s.make(s.admin.plan_remove("Ana"));
+    assert_eq!(s.live_keys(), [key(BETO)]);
+    assert_eq!(Document::parse(&s.text()).unwrap().peers.len(), 1);
+
+    s.make(s.admin.plan_pause("Beto"));
+    assert!(s.admin.plan_rotate_keeping_old("Beto").is_err());
 }

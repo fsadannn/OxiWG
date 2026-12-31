@@ -176,6 +176,13 @@ fn does_the_same_as_the_commands() {
     p.ok("resume", json!({ "device": key }));
     let rotated = p.ok("rotate", json!({ "device": key }));
     assert_ne!(rotated["state"]["devices"][1]["key"], key.as_str());
+    let device = rotated["state"]["devices"][1]["key"].clone();
+    let kept = p.ok("rotate", json!({ "device": device, "keep_old": true }));
+    assert!(kept["done"]["client"]["conf"].is_string());
+    assert_eq!(kept["state"]["devices"][1]["key"], device);
+    assert!(kept["state"]["devices"][1]["newKeys"].is_string());
+    let kept = p.ok("cancel-rotation", json!({ "device": device }));
+    assert_eq!(kept["state"]["devices"][1]["newKeys"], Value::Null);
     p.ok("remove", json!({ "device": ANA }));
     let undone = p.ok("undo", json!({}));
     assert_eq!(undone["state"]["devices"].as_array().unwrap().len(), 2);

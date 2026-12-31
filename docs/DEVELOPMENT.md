@@ -150,6 +150,12 @@ apart from the three programs above. The library has all the logic so that anoth
   backup, replaces the file atomically and applies the steps. If a step fails, everything goes back.
 - **`wg set`, not `wg syncconf`.** Steps come from comparing the old and the new file, so peers that only
   the running interface has are never dropped. Routes follow `wg-quick`'s rules, `Table` included.
+- **Rotating without a cut.** WireGuard gives an address to a single peer, so the new keys are a second
+  `[Peer]` with `# NewKeysFor = <current key>` and no `AllowedIPs`: it can complete a handshake but gets no
+  traffic, also after `wg-quick` restarts. `Admin::plan_finish_rotations` looks for that handshake and then
+  puts the new keys in the device's own `[Peer]`. `finish-rotations --wait` does it every 2 seconds, in a
+  systemd service (`watcher.rs`) that `commit` starts when there are keys waiting and that disables itself
+  when there are none.
 - **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
 - Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
 

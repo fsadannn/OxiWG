@@ -1,7 +1,7 @@
 use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use oxiwg_server::{Admin, Applied, Plan, Settings, Status};
 
@@ -18,6 +18,8 @@ devices:
   list                      devices, last time seen and traffic since the interface started
   add <name> [--ip <ip>]    new device: keys, a free address and its QR code
   rotate <device>           new keys and QR code; the old ones stop working at once
+  rotate <device> --keep-old  the old ones work until the device connects with the new ones
+  rotate <device> --cancel  discard new keys that it hasn't used yet
   pause <device>            disconnect it and keep it for later
   resume <device>
   remove <device>
@@ -32,6 +34,8 @@ backups (one is taken before every change):
   delete-backup <name>
 
 server:
+  finish-rotations [--wait]  switch the devices that connected with new keys; it runs on its own
+                            after `rotate --keep-old` if the server has systemd
   setup                     show what new devices get
   setup --endpoint <host[:port]>  public name or address of this server
         --dns <ip,...>|none   --allowed-ips <net,...>   --mtu <n>|auto
@@ -127,8 +131,22 @@ fn run(args: &Args) -> Result {
             )
         }
         ["rotate", device] => {
-            args.only(KEYS)?;
+            args.only(&[KEYS, &["--keep-old", "--cancel"]].concat())?;
             let admin = admin(args)?;
+            if args.flag("--cancel") {
+                args.only(&[CHANGE, &["--cancel"]].concat())?;
+                let plan = admin.plan_cancel_rotation(device).map_err(hint_root)?;
+                return commit(args, &admin, &plan, None);
+            }
+            if args.flag("--keep-old") {
+                let plan = admin.plan_rotate_keeping_old(device).map_err(hint_root)?;
+                commit(args, &admin, &plan, None)?;
+                return if args.flag("--dry-run") {
+                    Ok(())
+                } else {
+                    after_keeping_old(&admin)
+                };
+            }
             let plan = admin.plan_rotate(device).map_err(hint_root)?;
             let ask = "It will be disconnected until it gets the new configuration.";
             commit(args, &admin, &plan, Some(ask))
@@ -209,12 +227,60 @@ fn run(args: &Args) -> Result {
             eprintln!("deleted backup {name}");
             Ok(())
         }
+        ["finish-rotations"] => {
+            args.only(&["--wait"])?;
+            finish_rotations(&admin(args)?, args.flag("--wait"))
+        }
         ["setup"] => setup(args),
         ["panel"] => panel(args),
         [command, ..] => Err(format!(
             "`{command}` isn't used like that; see `oxiwg-server --help`"
         )),
         [] => unreachable!("handled above"),
+    }
+}
+
+fn after_keeping_old(admin: &Admin) -> Result {
+    eprintln!(
+        "The old keys work until the device connects with the new ones. Then it gets its address, and the old \
+         ones stop working."
+    );
+    if admin.overview().map_err(hint_root)?.unattended_rotations {
+        eprintln!(
+            "This server can't do that on its own: leave `oxiwg-server finish-rotations --wait` running, or \
+             run `oxiwg-server finish-rotations` when the device tries to connect."
+        );
+    }
+    Ok(())
+}
+
+/// How often to look if a device has connected with its new keys. Until then it has no Internet.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
+const AFTER_ERROR: Duration = Duration::from_secs(10);
+
+fn finish_rotations(admin: &Admin, wait: bool) -> Result {
+    let finish = || -> std::result::Result<bool, oxiwg_server::Error> {
+        if let Some(plan) = admin.plan_finish_rotations()? {
+            admin.commit(&plan)?;
+            eprintln!("{}: done", plan.action);
+        }
+        admin.rotations_done()
+    };
+    loop {
+        match finish() {
+            Ok(true) => return Ok(()),
+            Ok(false) if !wait => {
+                eprintln!("some device hasn't connected with its new keys yet");
+                return Ok(());
+            }
+            Ok(false) => std::thread::sleep(LOOK_EVERY),
+            Err(e) if !wait => return Err(hint_root(e)),
+            // Someone may be changing the file right now.
+            Err(e) => {
+                eprintln!("{e}; trying again");
+                std::thread::sleep(AFTER_ERROR);
+            }
+        }
     }
 }
 
@@ -408,7 +474,7 @@ fn commit(args: &Args, admin: &Admin, plan: &Plan, warning: Option<&str>) -> Res
         if conf {
             print(&client.text);
         }
-        eprintln!("This is the only time it is shown. If it gets lost, use `rotate`.");
+        eprintln!("This is the only time it is shown. If it gets lost, use `rotate` again.");
     }
     Ok(())
 }
