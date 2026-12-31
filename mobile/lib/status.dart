@@ -1,36 +1,160 @@
+import 'dart:convert';
+
 /// What the Android side answers to `status`.
 class Status {
   Status(Map<Object?, Object?> map)
     : tunnel = map['tunnel'] as String?,
       state = map['state'] as String? ?? 'disconnected',
       error = map['error'] as String?,
+      revoked = map['revoked'] as bool? ?? false,
+      otherVpn = map['otherVpn'] as bool? ?? false,
+      offline = map['offline'] as bool? ?? false,
       phone = map['phone'] as String? ?? '',
       handshakeAge = map['handshakeAge'] as int?,
+      move = switch (map['move']) {
+        final Map<Object?, Object?> m => Move(m),
+        _ => null,
+      },
       measurement = switch (map['measurement']) {
         final Map<Object?, Object?> m => Measurement(m),
         _ => null,
       };
 
-  /// Name of the imported tunnel.
+  /// Name of the running tunnel, or of the chosen one.
   final String? tunnel;
   final String state;
+
+  /// Why it is disconnected, if the user didn't ask for it.
   final String? error;
+
+  /// Android, or another VPN, turned the tunnel off.
+  final bool revoked;
+
+  /// Another app has a VPN connected.
+  final bool otherVpn;
+
+  /// The phone has no network under the tunnel.
+  final bool offline;
   final String phone;
 
   /// Seconds since the last handshake.
   final int? handshakeAge;
+
+  /// The last time the phone changed networks with the tunnel on.
+  final Move? move;
   final Measurement? measurement;
 
   bool get active => state != 'disconnected';
 
+  /// The change of network the server hasn't answered after.
+  Move? get unansweredMove {
+    final age = handshakeAge;
+    return switch (move) {
+      final m? when age == null || age > m.seconds => m,
+      _ => null,
+    };
+  }
+
   String get stateText => switch (state) {
-    'connecting' => 'Connecting…',
+    'connecting' => 'Connecting',
     'connected' => 'Connected',
-    'reconnecting' => 'Reconnecting…',
-    'no_answer' => 'No answer from the server',
-    _ => 'Disconnected',
+    'reconnecting' => 'Reconnecting',
+    'no_answer' => 'Server not answering',
+    _ => 'Not connected',
   };
 }
+
+class Move {
+  Move(Map<Object?, Object?> m)
+    : from = m['from'] as String?,
+      to = m['to'] as String?,
+      seconds = m['seconds'] as int;
+
+  /// `Wi-Fi`, `mobile data`…
+  final String? from;
+  final String? to;
+
+  /// How long ago.
+  final int seconds;
+
+  String get text => from == null || to == null || from == to
+      ? 'You moved to another network'
+      : 'You moved from $from to $to';
+}
+
+/// A saved tunnel. Its private keys stay on the Android side.
+class Tunnel {
+  Tunnel(this.name, this.profile, {this.problem, this.lastConnected});
+
+  factory Tunnel.fromMap(Map<Object?, Object?> m) {
+    final last = m['lastConnected'] as int?;
+    return Tunnel(
+      m['name'] as String,
+      switch (m['profile']) {
+        final String profile => Profile.parse(profile),
+        _ => null,
+      },
+      problem: m['problem'] as String?,
+      lastConnected: last == null ? null : DateTime.fromMillisecondsSinceEpoch(last),
+    );
+  }
+
+  final String name;
+
+  /// `null` if its `.conf` can't be read; [problem] says why.
+  final Profile? profile;
+  final String? problem;
+  final DateTime? lastConnected;
+}
+
+/// What a `.conf` says: `Profile` in crates/mobile.
+class Profile {
+  Profile.parse(String text) : this._(jsonDecode(text) as Map<String, Object?>);
+
+  Profile._(Map<String, Object?> m)
+    : addresses = _strings(m['addresses']),
+      dns = [..._strings(m['dns']), ..._strings(m['searchDomains'])],
+      mtu = m['mtu'] as int,
+      defaultMtu = m['defaultMtu'] as bool,
+      allTraffic = m['allTraffic'] as bool,
+      peers = [for (final p in m['peers'] as List<Object?>) Peer._(p as Map<String, Object?>)];
+
+  final List<String> addresses;
+  final List<String> dns;
+  final int mtu;
+  final bool defaultMtu;
+  final bool allTraffic;
+  final List<Peer> peers;
+
+  String get server => peers.map((p) => p.endpoint).nonNulls.firstOrNull ?? 'No server address';
+
+  String get traffic {
+    if (allTraffic) return 'All traffic';
+    final nets = {for (final p in peers) ...p.allowedIps};
+    return switch (nets.length) {
+      0 => 'Nothing',
+      <= 2 => 'Only ${nets.join(', ')}',
+      _ => 'Only ${nets.first} and ${nets.length - 1} more',
+    };
+  }
+}
+
+class Peer {
+  Peer._(Map<String, Object?> m)
+    : publicKey = m['publicKey'] as String,
+      endpoint = m['endpoint'] as String?,
+      allowedIps = _strings(m['allowedIps']),
+      keepalive = m['keepalive'] as int?,
+      hasPresharedKey = m['hasPresharedKey'] as bool;
+
+  final String publicKey;
+  final String? endpoint;
+  final List<String> allowedIps;
+  final int? keepalive;
+  final bool hasPresharedKey;
+}
+
+List<String> _strings(Object? list) => (list as List<Object?>).cast<String>();
 
 /// What this connection, or the last one, cost.
 class Measurement {
@@ -100,20 +224,17 @@ String size(num bytes) {
   if (bytes < 1000) return '${bytes.round()} B';
   var value = bytes / 1000;
   for (final unit in ['kB', 'MB']) {
-    if (value < 1000) return '${value.toStringAsFixed(1)} $unit';
+    if (value < 1000) return '${value.toStringAsFixed(value < 100 ? 1 : 0)} $unit';
     value /= 1000;
   }
   return '${value.toStringAsFixed(2)} GB';
 }
 
-/// Megabits per second, the unit speed tests use.
-String speed(double bytesPerSecond) => '${(bytesPerSecond * 8 / 1e6).toStringAsFixed(1)} Mbit/s';
-
 /// What goes before the log in the file to send back after a test. Has no keys.
 String report(Status status) {
   final m = status.measurement;
   return [
-    'OxiWG Android engine test',
+    'OxiWG for Android',
     status.phone,
     'State: ${status.stateText}${status.error == null ? '' : ' (${status.error})'}',
     if (m != null)

@@ -15,6 +15,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.system.OsConstants
 import android.util.Log
 import org.json.JSONArray
@@ -39,6 +40,7 @@ class TunnelService : VpnService(), EngineHost {
 
     /** The network the engine last started on. Only [worker] uses it, and [networkCallback]. */
     private var engineNetwork: Network? = null
+    private var engineTransport: String? = null
     private var engineRunning = false
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var testLog: TestLog? = null
@@ -65,7 +67,10 @@ class TunnelService : VpnService(), EngineHost {
 
     /** The user disconnected from Android's settings, or another VPN took over. */
     override fun onRevoke() {
-        worker.post { disconnect("Android turned the VPN off, or another VPN app took over") }
+        worker.post {
+            disconnect("Android turned the VPN off, or another VPN app took over")
+            revoked = true
+        }
     }
 
     override fun onDestroy() {
@@ -76,20 +81,34 @@ class TunnelService : VpnService(), EngineHost {
         super.onDestroy()
     }
 
+    /** Also changes over from the tunnel that is running to another one. */
     private fun connect() {
-        if (engineRunning) return
+        val store = TunnelStore(this)
+        val name = store.selected
+        if (engineRunning && name == tunnel) {
+            Engine.status()?.let { state = JSONObject(it).getString("state") }
+            return
+        }
         state = "connecting"
         error = null
+        revoked = false
+        move = null
         try {
-            val store = TunnelStore(this)
-            val conf = store.load() ?: throw IllegalStateException("No tunnel imported yet")
+            if (name == null) throw IllegalStateException("No tunnel imported yet")
             if (prepare(this) != null) throw IllegalStateException("Android hasn't allowed OxiWG to create a VPN")
-            watchNetwork()
+            val conf = store.load(name)
+            // The engine of the old tunnel goes on until the new one takes its place, so that
+            // nothing goes around the VPN in between.
+            finishMeasurement()
+            tunnel = name
+            notifications.notify(NOTIFICATION, notification())
+            if (networkCallback == null) watchNetwork()
             val profile = JSONObject(Engine.describe(conf))
             val tun =
-                builder(store.name ?: "OxiWG", profile).establish()
+                builder(name, profile).establish()
                     ?: throw IllegalStateException("Android didn't create the VPN")
             engineNetwork = network
+            engineTransport = transport(network)
             Engine.start(tun.detachFd(), conf, this)
             engineRunning = true
             measurement = Measurement(this)
@@ -134,16 +153,24 @@ class TunnelService : VpnService(), EngineHost {
     }
 
     private fun tearDown() {
-        testLog?.stop()
-        testLog = null
+        finishMeasurement()
         networkCallback?.let(connectivity::unregisterNetworkCallback)
         networkCallback = null
         network = null
-        if (engineRunning) {
-            measurement?.finish(Engine.status())
-            engineRunning = false
-        }
+        offline = false
         Engine.stop()
+    }
+
+    private fun finishMeasurement() {
+        testLog?.stop()
+        testLog = null
+        if (!engineRunning) return
+        engineRunning = false
+        val status = Engine.status()
+        measurement?.finish(status)
+        if (status != null && !JSONObject(status).isNull("handshakeAge")) {
+            tunnel?.let(TunnelStore(this)::connectedNow)
+        }
     }
 
     // Networks
@@ -157,6 +184,7 @@ class TunnelService : VpnService(), EngineHost {
                 override fun onAvailable(available: Network) {
                     Engine.log("network available: $available")
                     network = available
+                    offline = false
                     first.countDown()
                     worker.post(::followNetwork)
                 }
@@ -176,7 +204,10 @@ class TunnelService : VpnService(), EngineHost {
 
                 override fun onLost(lost: Network) {
                     Engine.log("network lost: $lost")
-                    if (network == lost) network = null
+                    if (network == lost) {
+                        network = null
+                        offline = true
+                    }
                 }
             }
         // The app's own default network is the VPN itself, so ask for the best one that isn't.
@@ -193,6 +224,7 @@ class TunnelService : VpnService(), EngineHost {
         networkCallback = callback
         // Comes at once unless the phone is offline; then the engine starts when it is back.
         first.await(1, TimeUnit.SECONDS)
+        offline = network == null
     }
 
     /** Tells the engine if the phone moved to another network since it started. */
@@ -200,7 +232,21 @@ class TunnelService : VpnService(), EngineHost {
         val current = network ?: return
         if (!engineRunning || current == engineNetwork) return
         engineNetwork = current
+        val now = transport(current)
+        move = Move(engineTransport, now)
+        engineTransport = now
         Engine.networkChanged()
+    }
+
+    /** As the window says it. */
+    private fun transport(network: Network?): String? {
+        val capabilities = connectivity.getNetworkCapabilities(network) ?: return null
+        return when {
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile data"
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "Ethernet"
+            else -> null
+        }
     }
 
     // What the engine asks for
@@ -216,6 +262,8 @@ class TunnelService : VpnService(), EngineHost {
 
     override fun stateChanged(state: String) {
         TunnelService.state = state
+        // Also here, in case Android kills the app before it disconnects.
+        if (state == "connected") tunnel?.let(TunnelStore(this)::connectedNow)
         notifications.notify(NOTIFICATION, notification())
     }
 
@@ -251,7 +299,7 @@ class TunnelService : VpnService(), EngineHost {
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFFD9783F.toInt())
-            .setContentTitle(TunnelStore(this).name ?: "OxiWG")
+            .setContentTitle(tunnel ?: TunnelStore(this).selected ?: "OxiWG")
             .setContentText(text)
             .setContentIntent(openApp())
             .setOngoing(true)
@@ -277,6 +325,29 @@ class TunnelService : VpnService(), EngineHost {
         @Volatile var error: String? = null
             private set
 
+        /** Android, or the VPN of another app, disconnected it. */
+        @Volatile var revoked = false
+            private set
+
+        /** The tunnel that is running, or the last one that did. */
+        @Volatile var tunnel: String? = null
+            private set
+
+        /** There is no network under the tunnel. */
+        @Volatile var offline = false
+            private set
+
+        /** The last change of network of this connection. */
+        @Volatile var move: Move? = null
+            private set
+
+        fun renamed(
+            from: String,
+            to: String,
+        ) {
+            if (tunnel == from) tunnel = to
+        }
+
         /** Of this connection, or of the last one. */
         @Volatile var measurement: Measurement? = null
             private set
@@ -290,6 +361,12 @@ class TunnelService : VpnService(), EngineHost {
             context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_DISCONNECT))
         }
     }
+}
+
+class Move(private val from: String?, private val to: String?) {
+    private val at = SystemClock.elapsedRealtime()
+
+    fun toMap() = mapOf("from" to from, "to" to to, "seconds" to (SystemClock.elapsedRealtime() - at) / 1000)
 }
 
 private fun JSONArray.strings(): List<String> = List(length(), ::getString)

@@ -31,7 +31,7 @@ android {
     }
 
     defaultConfig {
-        // ".test" while there is only the engine test build: it is signed with a throwaway key,
+        // ".test" while these are test builds: they are signed with a throwaway key,
         // and the real app has to be installable next to it with its own.
         applicationId = "io.github.fsadannn.oxiwg.test"
         // Android 8: foreground services and notification channels as the app uses them.
@@ -39,7 +39,13 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
-        ndk { abiFilters += targets.map { it.abi } }
+    }
+
+    packaging {
+        // Libraries bring theirs for every architecture, and with one of those the app would
+        // install on phones the engine isn't built for. Flutter overrides `abiFilters`.
+        val built = targets.map { it.abi }
+        jniLibs.excludes += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64").minus(built).map { "lib/$it/**" }
     }
 
     signingConfigs {
@@ -72,6 +78,13 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    implementation("androidx.camera:camera-camera2:1.7.0")
+    implementation("androidx.camera:camera-lifecycle:1.7.0")
+    // Decodes QR codes. Google's ML Kit would report its use to Google.
+    implementation("com.google.zxing:core:3.6.0")
 }
 
 /** Builds crates/android for each architecture, laid out as Android expects its libraries. */

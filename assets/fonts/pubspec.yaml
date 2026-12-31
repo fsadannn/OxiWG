@@ -1,0 +1,23 @@
+# Lets the Android app use these fonts without a copy of them: Flutter only bundles files of the
+# app itself or of a package.
+name: oxiwg_fonts
+publish_to: none
+
+environment:
+  sdk: ^3.14.4
+  flutter: ">=3.50.0"
+
+flutter:
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: Inter-Regular.ttf
+        - asset: Inter-Medium.ttf
+          weight: 500
+        - asset: Inter-SemiBold.ttf
+          weight: 600
+        - asset: Inter-Bold.ttf
+          weight: 700
+    - family: JetBrains Mono
+      fonts:
+        - asset: JetBrainsMono-Regular.ttf

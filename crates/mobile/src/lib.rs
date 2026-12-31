@@ -17,6 +17,6 @@ mod tunnel;
 
 pub use cpu::ThreadCpu;
 pub use log::{app_log, init_logging, read_log};
-pub use profile::{DEFAULT_MTU, Profile};
+pub use profile::{DEFAULT_MTU, Peer, Profile};
 pub use tun::TunFd;
 pub use tunnel::{Host, State, Status, Tunnel};
