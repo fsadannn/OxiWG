@@ -154,9 +154,15 @@ function render() {
       button("Turn SaveConfig off", "primary", () => attempt(() => change("stop-saving"))),
     ]);
   }
+  if (state.isolationMissing) {
+    notices.push([
+      "The devices are NOT isolated: the firewall doesn't have the rules. To know why, run this on the server: " +
+        "oxiwg-server isolate",
+    ]);
+  }
   if (state.unattended) {
     notices.push([
-      "Nothing is running to switch devices to their new keys and to pause the ones that expire. " +
+      "Nothing is running to switch devices to their new keys, pause the ones that expire and keep them isolated. " +
         "Leave this running on the server: oxiwg-server watch",
     ]);
   }
@@ -281,13 +287,24 @@ const SETTINGS = [
   ["allowed-ips", "What goes through the VPN", "0.0.0.0/0, ::/0"],
   ["mtu", "MTU, or auto", "auto"],
   ["keepalive", "Keepalive in seconds, or off", "25"],
+  [
+    "isolate",
+    "Which devices can reach each other",
+    [
+      ["off", "All of them"],
+      ["people", "Only the ones of the same person"],
+      ["devices", "None"],
+    ],
+  ],
   ["warn-unused", "Warn about devices unused for these days, or off", "60"],
   ["warn-keys", "Warn about keys older than these days, or off", "365"],
 ];
 
 function settings() {
-  const inputs = SETTINGS.map(([name, , placeholder]) =>
-    field(state.settings[name] || "", placeholder, name),
+  const inputs = SETTINGS.map(([name, , kind]) =>
+    Array.isArray(kind)
+      ? select(state.settings[name], kind, name)
+      : field(state.settings[name] || "", kind, name),
   );
   const error = el("p", { className: "error", role: "alert" });
   const save = el("button", { type: "submit", className: "primary" }, "Save");
@@ -307,13 +324,23 @@ function settings() {
       el(
         "p",
         { className: "muted" },
-        "New and rotated devices get this. The ones you already have don't change, except for the warnings.",
+        "New and rotated devices get this. The ones you already have don't change, except for the warnings and which ones reach each other.",
       ),
       SETTINGS.map(([, label], i) => el("label", {}, label, inputs[i])),
       error,
       save,
     ),
   ];
+}
+
+function select(value, options, name) {
+  const node = el(
+    "select",
+    { name },
+    options.map(([value, text]) => el("option", { value }, text)),
+  );
+  node.value = value;
+  return node;
 }
 
 function field(value, placeholder, name) {

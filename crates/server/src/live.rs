@@ -9,7 +9,7 @@ use ipnet::IpNet;
 use oxiwg_config::Key;
 
 use crate::error::{Error, Result};
-use crate::watcher;
+use crate::{firewall, watcher};
 
 /// A peer as the running interface has it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +80,10 @@ pub trait Live: fmt::Debug {
     /// Whether `oxiwg-server watch` is running for this interface.
     fn is_watching(&self, interface: &str) -> bool;
     fn watch(&self, interface: &str, on: bool) -> Result<()>;
+    /// Whether the firewall has the rules with this mark.
+    fn has_rules(&self, interface: &str, mark: &str) -> bool;
+    /// Puts these rules in place of the ones it had from this tool; `None` leaves none.
+    fn set_rules(&self, interface: &str, rules: Option<&str>) -> Result<()>;
 }
 
 /// The real thing. Needs root.
@@ -242,6 +246,17 @@ impl Live for WgTools {
 
     fn is_watching(&self, interface: &str) -> bool {
         watcher::is_on(interface)
+    }
+
+    fn has_rules(&self, interface: &str, mark: &str) -> bool {
+        firewall::has(interface, mark)
+    }
+
+    fn set_rules(&self, interface: &str, rules: Option<&str>) -> Result<()> {
+        match rules {
+            Some(rules) => firewall::set(rules),
+            None => firewall::clear(interface),
+        }
     }
 
     fn watch(&self, interface: &str, on: bool) -> Result<()> {

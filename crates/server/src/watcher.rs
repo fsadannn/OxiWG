@@ -1,5 +1,5 @@
 //! A systemd service that runs `oxiwg-server watch`. It only exists while a device has new keys
-//! to use or an expiry date: nothing else of this tool runs on its own.
+//! to use or an expiry date, or they are isolated: nothing else of this tool runs on its own.
 
 use std::path::Path;
 
@@ -18,13 +18,17 @@ pub(crate) fn is_on(interface: &str) -> bool {
 }
 
 fn service(program: &str) -> String {
+    // `isolate` ends before the VPN starts, so the devices are never without the rules. It must not
+    // wait for the lock: whoever starts this service has it.
     format!(
-        "# Written by oxiwg-server, and only enabled while a device has new keys to use or an expiry date.\n\
+        "# Written by oxiwg-server, and only enabled while a device has new keys to use or an expiry date, or they are isolated.\n\
          [Unit]\n\
-         Description=Switch the devices of %i to their new keys and pause the ones that expire\n\
-         After=wg-quick@%i.service\n\
+         Description=New keys, expiry dates and isolation of the devices of %i\n\
+         Before=wg-quick@%i.service\n\
+         After=nftables.service\n\
          \n\
          [Service]\n\
+         ExecStartPre=-{program} --interface %i isolate\n\
          ExecStart={program} --interface %i watch\n\
          Restart=on-failure\n\
          RestartSec=10\n\

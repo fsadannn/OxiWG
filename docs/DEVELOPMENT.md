@@ -219,6 +219,10 @@ apart from the three programs above. The library has all the logic so that anoth
 - **Last seen.** `history.rs` keeps in `history.json` when each device was seen, since WireGuard forgets it
   when the interface starts. Each look at the devices updates it. A device only counts as unused for the
   time in which its connections couldn't have been missed.
+- **Isolation.** `firewall.rs` writes an nftables table that drops what comes from the interface and goes
+  back into it. A `drop` there is final and an `accept` isn't, so it never opens what other rules close. An
+  empty chain named after the hash of the rules tells whether they are up to date. The service puts them in
+  before `wg-quick` starts (`oxiwg-server isolate`) and checks them every 15 seconds.
 - **`SaveConfig = true` is refused**, since `wg-quick` would overwrite the names and paused devices.
 - Private keys of devices only exist in memory (`ClientConfig`) and never reach a file, a log or `Debug`.
 

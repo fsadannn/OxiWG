@@ -54,6 +54,12 @@ disconnect() {
   within 3 test ! -S "/var/run/wireguard/wg-$1.sock"
 }
 reaches() { in_dev "$1" ping -c1 -W1 10.8.0.1; }
+sees() { in_dev "$1" ping -c1 -W1 "$2"; }
+# The firewall without this tool's rules.
+other_rules() {
+  iptables-save | grep -v '^#\|^:'
+  nft list tables | grep -v oxiwg
+}
 stays_out() { ! within 6 reaches "$1"; }
 address_of() { sed -n 's/^Address = //p' "$work/$1"; }
 service_is() { [ "$(systemctl is-active "$service")" = "$1" ] && [ "$(systemctl is-enabled "$service")" = "$2" ]; }
@@ -74,6 +80,15 @@ for dev in dev1 dev2; do
   i=$((i + 1))
 done
 ip addr add 198.51.100.1/32 dev lo
+# "Internet": another machine that is only reachable through the server.
+ip netns add inet
+ip link add to-inet type veth peer name eth0 netns inet
+ip addr add 203.0.113.1/24 dev to-inet
+ip link set to-inet up
+ip -n inet addr add 203.0.113.9/24 dev eth0
+ip -n inet link set eth0 up
+ip -n inet route add default via 203.0.113.1
+sysctl -qw net.ipv4.ip_forward=1
 umask 077
 mkdir -p /etc/wireguard
 cat > "$conf" << EOF
@@ -83,6 +98,8 @@ Address = 10.8.0.1/24
 ListenPort = 51820
 PrivateKey = $(wg genkey)
 PostUp = true # nothing
+PostUp = iptables -I FORWARD -i %i -j ACCEPT; iptables -I FORWARD -o %i -j ACCEPT
+PostDown = iptables -D FORWARD -i %i -j ACCEPT; iptables -D FORWARD -o %i -j ACCEPT
 
 # Written by hand
 [Peer]
@@ -98,7 +115,7 @@ else
   bad "wg0 uses the kernel's WireGuard"
 fi
 check "without the VPN, a device doesn't reach the server's address in it" not reaches dev1
-server setup --endpoint 198.51.100.1 --dns none --allowed-ips 10.8.0.0/24 > /dev/null
+server setup --endpoint 198.51.100.1 --dns none --allowed-ips 10.8.0.0/24,203.0.113.0/24 > /dev/null
 
 # --- Devices ---
 server add ana > "$work/ana"
@@ -201,6 +218,42 @@ check "unused: list says so" sh -c "'$program' -i wg0 list | grep -q 'ana .*UNUS
 connect dev1 ana5
 check "used again: it connects" within 10 reaches dev1
 check "used again: no warning" sh -c "! '$program' -i wg0 list | grep -q 'ana .*UNUSED'"
+
+# --- Isolation ---
+# ana (dev1) and beto (dev2) are Caro's.
+connect dev2 beto
+ana=$(address_of ana5)
+beto=$(address_of beto)
+beto=${beto%/*}
+check "isolation is off: they reach each other" within 10 sees dev1 "$beto"
+other_rules > "$work/rules-before"
+server setup --isolate people > /dev/null
+check "by person: the service runs" within 5 service_is active enabled
+check "by person: hers reach each other" within 5 sees dev1 "$beto"
+server person beto none
+check "by person: another one's doesn't" not sees dev1 "$beto"
+check "by person: nor the other way" not sees dev2 "${ana%/*}"
+check "isolated: the server answers" sees dev1 10.8.0.1
+check "isolated: the Internet works" sees dev1 203.0.113.9
+check "isolated: also for the other" sees dev2 203.0.113.9
+server person beto Caro
+check "by person: hers again" within 5 sees dev1 "$beto"
+server setup --isolate devices > /dev/null
+check "by device: not even hers" not sees dev1 "$beto"
+wg-quick down wg0 > /dev/null 2>&1
+wg-quick up wg0 > /dev/null 2>&1
+check "after a restart: it connects" within 30 sees dev1 203.0.113.9
+within 30 sees dev2 203.0.113.9 > /dev/null
+check "after a restart: isolated" not sees dev1 "$beto"
+nft delete table inet oxiwg_server_wg0
+check "rules removed: list says so" sh -c "'$program' -i wg0 list | grep -q 'NOT isolated'"
+check "rules removed: they come back on their own" within 25 not sees dev1 "$beto"
+check "the other rules are the same" sh -c "$(declare -f other_rules); other_rules | diff - '$work/rules-before'"
+server setup --isolate off > /dev/null
+check "off: they reach each other" within 5 sees dev1 "$beto"
+check "off: nothing is left in the firewall" sh -c "! nft list tables | grep oxiwg"
+check "off: the service turns itself off" within 5 service_is inactive disabled
+
 server pause --person caro
 check "paused by person" stays_out dev1
 

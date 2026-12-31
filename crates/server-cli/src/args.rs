@@ -15,6 +15,7 @@ const WITH_VALUE: &[&str] = &[
     "--person",
     "--warn-unused",
     "--warn-keys",
+    "--isolate",
     "--expires",
 ];
 const FLAGS: &[&str] = &[

@@ -287,7 +287,8 @@ label {
   font-size: 14px;
 }
 
-input {
+input,
+select {
   width: 100%;
   min-height: 48px;
   padding: 0 14px;

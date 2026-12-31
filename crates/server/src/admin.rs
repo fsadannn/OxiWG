@@ -10,9 +10,10 @@ use zeroize::Zeroizing;
 use crate::addresses;
 use crate::document::{Document, Peer};
 use crate::error::{Error, Result};
+use crate::firewall;
 use crate::history::History;
 use crate::live::{Live, LivePeer, PeerSpec, Step, WgTools};
-use crate::settings::Settings;
+use crate::settings::{Isolation, Settings};
 use crate::store::{self, Backup, Change, Store, utc_date};
 
 const CONF_DIR: &str = "/etc/wireguard";
@@ -119,6 +120,9 @@ pub struct Overview {
     /// Some device has new keys to use or an expiry date, but nothing is running to act on it
     /// ([`Admin::plan_due`]).
     pub unattended: bool,
+    pub isolate: Isolation,
+    /// The devices should be isolated but the rules are not in place.
+    pub isolation_missing: bool,
     pub devices: Vec<Device>,
 }
 
@@ -212,7 +216,49 @@ impl Admin {
     }
 
     pub fn save_settings(&self, settings: &Settings) -> Result<()> {
-        self.store().save_settings(settings)
+        let store = self.store();
+        let _lock = store.lock()?;
+        let changed = store.settings()?.isolate != settings.isolate;
+        if let Some(live) = self.live.as_ref().filter(|_| changed) {
+            // First the rules: saying that the devices are isolated when they can't be is worse.
+            let doc = Document::parse(&store::read(&self.conf)?)?;
+            let rules = self.rules(&doc, settings.isolate).map(|(text, _)| text);
+            live.set_rules(&self.interface, rules.as_deref())?;
+        }
+        store.save_settings(settings)?;
+        if let Some(live) = self
+            .live
+            .as_ref()
+            .filter(|_| changed && settings.isolate != Isolation::Off)
+        {
+            // Even if it is running: it may be an older version, which knows nothing about this.
+            let _ = live.watch(&self.interface, true);
+        }
+        Ok(())
+    }
+
+    fn rules(&self, doc: &Document, isolate: Isolation) -> Option<(String, String)> {
+        let owned: Vec<firewall::Owned<'_>> = devices(doc)
+            .map(|p| (p.person.as_deref(), p.allowed_ips.as_slice()))
+            .collect();
+        firewall::rules(&self.interface, isolate, &owned)
+    }
+
+    /// Puts the isolation rules back if something removed them or the devices changed.
+    pub fn keep_isolated(&self) -> Result<()> {
+        let doc = Document::parse(&store::read(&self.conf)?)?;
+        if let (Some(live), Some((text, mark))) = (&self.live, self.rules(&doc, self.settings()?.isolate))
+            && !live.has_rules(&self.interface, &mark)
+        {
+            live.set_rules(&self.interface, Some(&text))?;
+        }
+        Ok(())
+    }
+
+    /// Whether something has to be running for this server.
+    fn has_work(&self, doc: &Document) -> Result<bool> {
+        let store = self.store();
+        Ok(store.settings()?.isolate != Isolation::Off || has_something_due(doc, &store.held()?))
     }
 
     /// Every copy of the file, oldest first: the ones taken before each change, which
@@ -325,10 +371,13 @@ impl Admin {
             listen_port: doc.interface.listen_port,
             saves_config: doc.interface.saves_config(),
             unattended: match &self.live {
-                Some(live) => {
-                    has_something_due(&doc, &self.store().held()?) && !live.is_watching(&self.interface)
-                }
+                Some(live) => self.has_work(&doc)? && !live.is_watching(&self.interface),
                 None => false,
+            },
+            isolate: settings.isolate,
+            isolation_missing: match (&self.live, self.rules(&doc, settings.isolate)) {
+                (Some(live), Some((_, mark))) => !live.has_rules(&self.interface, &mark),
+                _ => false,
             },
             addresses: doc.interface.addresses,
             devices,
@@ -614,12 +663,12 @@ impl Admin {
         }))
     }
 
-    /// Whether nothing is left that could become due. If so, what waits for it is turned off.
+    /// Whether nothing is left that could become due or has to be kept. If so, what waits for it is turned off.
     pub fn nothing_due(&self) -> Result<bool> {
         let store = self.store();
         let nothing = || -> Result<bool> {
             let doc = Document::parse(&store::read(&self.conf)?)?;
-            Ok(!has_something_due(&doc, &store.held()?))
+            Ok(!self.has_work(&doc)?)
         };
         if !nothing()? {
             return Ok(false);
@@ -747,6 +796,9 @@ impl Admin {
         if plan.undo {
             store.pop()?;
         }
+        // If it fails, the rules that were there keep new devices out, `Overview` tells and
+        // `watch` tries again.
+        let _ = self.keep_isolated();
         self.watch(plan)?;
         Ok(match (&self.live, up) {
             (None, _) => Applied::FileOnly,
@@ -783,7 +835,7 @@ impl Admin {
             store.hold(&held)?;
         }
         if let Some(live) = &self.live
-            && has_something_due(&doc, &store.held()?)
+            && self.has_work(&doc)?
             && !live.is_watching(&self.interface)
         {
             let _ = live.watch(&self.interface, true);

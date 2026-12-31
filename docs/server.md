@@ -17,13 +17,14 @@ It has its own versions, apart from the OxiWG client: on the
 for ARM, [build it](DEVELOPMENT.md#server-tool-cargo-xtask-dist-server)):
 
 ```sh
-curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.4.0/oxiwg-server-linux-x64.tar.gz
+curl -LO https://github.com/fsadannn/OxiWG/releases/download/server-v0.5.0/oxiwg-server-linux-x64.tar.gz
 tar -xzf oxiwg-server-linux-x64.tar.gz
 sudo install oxiwg-server-linux-x64/oxiwg-server /usr/local/bin/
 ```
 
 It needs `wireguard-tools` and `iproute2`, which a server with `wg-quick` already has. To update it, do
-the same with the new version. To remove it, delete `/usr/local/bin/oxiwg-server`,
+the same with the new version. To remove it, turn isolation off if you use it
+(`sudo oxiwg-server setup --isolate off`) and delete `/usr/local/bin/oxiwg-server`,
 `/etc/systemd/system/oxiwg-server-watch@.service` if it is there and, if you don't want the backups,
 `/var/lib/oxiwg-server`.
 
@@ -48,6 +49,7 @@ port. Alone, `setup` shows what new devices get and when to warn, and these opti
 | `--keepalive`   | `25`              | Seconds, or `off`                                |
 | `--warn-unused` | `60`              | Days without connecting, or `off`                |
 | `--warn-keys`   | `365`             | Age of the keys in days, or `off`                |
+| `--isolate`     | `off`             | `people` or `devices`: [see below](#isolating-devices) |
 
 If you want to practice first, copy the `.conf` to another folder and add `--config-dir <folder>` to any
 command: it never touches the running VPN. `--dry-run` shows what a command would do.
@@ -144,9 +146,31 @@ WireGuard forgets when it saw each device every time it starts, so the tool writ
 week, it can't know what it missed and starts counting again. For keys you made by hand, it counts from the
 first time it saw them.
 
+### Isolating devices
+
+If your server forwards traffic, the devices of the VPN can usually reach each other: a friend's laptop can
+open what yours shares. To prevent it:
+
+```sh
+sudo oxiwg-server setup --isolate people    # each person's devices only reach each other
+sudo oxiwg-server setup --isolate devices   # no device reaches another
+sudo oxiwg-server setup --isolate off
+```
+
+With `people`, say first whose each device is, yours too: one that belongs to nobody reaches no other.
+
+- It only affects traffic from one device of the VPN to another, including the networks behind them. The
+  Internet and the server itself work as before, and so do ports you forward to a device.
+- The rules are in an nftables table of their own, `oxiwg_server_wg0`. It only blocks: your firewall and
+  your `PostUp` lines stay as they are and go on deciding about everything else. It needs `nft` (package
+  `nftables`), also if your own rules use `iptables`.
+- If something empties the firewall, the rules come back within 15 seconds. `list` and the panel say so if
+  they are missing.
+- It doesn't hide the server: what it offers to the VPN is still open to every device.
+
 ### What runs on its own
 
-Something has to notice that new keys are in use or that a day has passed. It is a small systemd service,
+Something has to notice that new keys are in use or that a day has passed, and keep isolated devices that way. It is a small systemd service,
 `oxiwg-server-watch@wg0`. The tool starts it when a device needs it, it comes back after a restart of the
 server, and it turns itself off when there is nothing left to wait for. On a server without systemd, leave
 `sudo oxiwg-server watch` running.

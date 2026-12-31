@@ -3,6 +3,13 @@
 What changes for people who use `oxiwg-server`, newest version first. The client has
 [its own](../../CHANGELOG.md).
 
+## [0.5.0]
+
+- **Isolation**, off unless you turn it on: with `setup --isolate people`, or in the panel's settings, the
+  devices of one person can't reach the ones of the others through the VPN. With `devices`, none can. The
+  Internet, the server and your own firewall rules stay as they are. See the
+  [guide](https://github.com/fsadannn/OxiWG/blob/main/docs/server.md#isolating-devices).
+
 ## [0.4.0]
 
 - **Warnings** about devices that haven't connected in 60 days and keys that are a year old, in `list` and
