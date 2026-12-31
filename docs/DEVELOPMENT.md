@@ -105,6 +105,11 @@ named `OxiWG`. DNS uses `SetInterfaceDnsSettings` (Windows 10 2004+). The kill s
 Tunnel files are encrypted with DPAPI for the computer, not for one account: the installed service
 (SYSTEM) and the on-demand helper (the user, elevated) open the same ones. Other users are kept out by the
 files' access list (SYSTEM and administrators only), and a file somebody else created is refused.
+When it starts, the service gives `%ProgramData%\OxiWG` an access list of its own (others can only read)
+and renames whatever another user had put there to `<name>.untrusted-<number>` (`crates/daemon/src/root.rs`;
+not with `OXIWG_DATA_DIR`). Users can connect to the service's pipe but not create one of its instances, and
+the programs check that the pipe belongs to SYSTEM, the administrators or the same user before sending
+anything through it.
 
 **macOS.** Creates a `utunN` interface. DNS is changed on every network service with `networksetup`
 and restored on teardown. The kill switch and DNS protection load pf rules into the `com.apple/oxiwg`
@@ -502,6 +507,25 @@ Cross-checks without the other OS:
 - **Windows:** `cargo clippy --workspace --target x86_64-pc-windows-gnu` (needs `gcc-mingw-w64-x86-64`;
   use `OXIWG_DLL_DIR` if the DLL download isn't reachable).
 - **macOS:** `ring` needs the Apple SDK, so a full macOS build only works on a Mac (or the manual CI).
+
+### Fuzzing and Miri
+
+[`fuzz/`](../fuzz) is a workspace of its own, for `cargo-fuzz`, with a target for each piece that reads data
+from outside: tunnel files (`config`), IPC messages (`ipc`), the TAP engine's frames (`ethernet`),
+segmentation offload (`offload`), the server's file (`server_conf`), the panel's requests (`panel_http`)
+and what a report hides (`reports`). They need nightly. Run the matching one after changing one of those,
+and add a normal test for whatever it finds:
+
+```sh
+export RUSTFLAGS='--cfg=curve25519_dalek_backend="fiat"'   # cargo-fuzz drops .cargo/config.toml's
+cargo +nightly fuzz run config -- -max_total_time=60
+```
+
+Miri checks the `unsafe` code that needs no system calls:
+
+```sh
+MIRIFLAGS=-Zmiri-disable-isolation cargo +nightly miri test -p oxiwg-l2 -p oxiwg-config -p oxiwg-platform
+```
 
 A checklist for testing on a real Windows machine, including the TAP engine, is in
 [windows-testing.md](windows-testing.md).

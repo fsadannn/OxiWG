@@ -201,5 +201,21 @@ fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |diff, (a, b)| diff | (a ^ b)) == 0
 }
 
+/// For `fuzz/`, which can't see the private modules.
+#[cfg(fuzzing)]
+#[doc(hidden)]
+pub mod fuzzing {
+    /// Reads a request as it comes from the network.
+    pub fn request(data: &[u8]) {
+        if let Ok(Some((request, head, _))) = crate::http::parse_head(data) {
+            assert!(head <= data.len());
+            let _ = request.host.as_deref().map(crate::is_local);
+            // Whether it is the start of a longer request or all of it doesn't change what it says.
+            let again = crate::http::parse_head(&data[..head]);
+            assert!(matches!(again, Ok(Some((r, h, _))) if h == head && r.path == request.path));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

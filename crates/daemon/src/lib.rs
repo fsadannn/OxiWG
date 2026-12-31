@@ -6,12 +6,16 @@ mod daemon;
 mod dnscheck;
 mod history;
 mod latency;
+#[cfg(windows)]
+mod root;
 mod secret;
 mod store;
 #[cfg(feature = "usage-log")]
 mod usage;
 
 pub use daemon::{Daemon, HEALTH_INTERVAL};
+#[cfg(windows)]
+pub use root::secure as secure_data_dir;
 pub use store::{Store, StoreError, validate_name};
 #[cfg(feature = "usage-log")]
 pub use usage::USAGE_SUMMARY_INTERVAL;

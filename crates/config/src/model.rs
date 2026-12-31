@@ -39,7 +39,7 @@ impl TunnelConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InterfaceConfig {
     pub private_key: PrivateKey,
     pub addresses: Vec<IpNet>,
@@ -63,7 +63,7 @@ impl DnsSetting {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PeerConfig {
     pub public_key: Key,
     pub preshared_key: Option<Key>,
@@ -71,6 +71,44 @@ pub struct PeerConfig {
     pub endpoint: Option<Endpoint>,
     pub persistent_keepalive: Option<u16>,
     pub extra: Vec<(String, String)>,
+}
+
+/// The names of keys OxiWG doesn't know. Not their values: a misspelled `PrivateKey` is one.
+struct Names<'a>(&'a [(String, String)]);
+
+impl fmt::Debug for Names<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
+/// Without secrets, like [`PeerConfig`]'s: it may end up in a log.
+impl fmt::Debug for InterfaceConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InterfaceConfig")
+            .field("private_key", &self.private_key)
+            .field("addresses", &self.addresses)
+            .field("dns", &self.dns)
+            .field("listen_port", &self.listen_port)
+            .field("mtu", &self.mtu)
+            .field("extra", &Names(&self.extra))
+            .finish()
+    }
+}
+
+impl fmt::Debug for PeerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PeerConfig")
+            .field("public_key", &self.public_key)
+            .field("preshared_key", &self.preshared_key.map(|_| "<hidden>"))
+            .field("allowed_ips", &self.allowed_ips)
+            .field("endpoint", &self.endpoint)
+            .field("persistent_keepalive", &self.persistent_keepalive)
+            .field("extra", &Names(&self.extra))
+            .finish()
+    }
 }
 
 /// `host:port`. The host can be an IP or a name resolved when connecting.

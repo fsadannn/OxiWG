@@ -65,7 +65,7 @@ pub fn restrict_dir(dir: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use windows::{create_private, protect, restrict_dir};
+pub use windows::{create_private, is_trusted, protect, protect_root, restrict_dir};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -102,6 +102,8 @@ mod windows {
     /// SYSTEM, administrators and the owner (an administrator, except in a developer's tests).
     const FILE_ACCESS: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;OW)";
     const DIR_ACCESS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
+    /// The data folder: the same, and everyone else only reads.
+    const ROOT_ACCESS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)(A;OICI;0x1200a9;;;BU)";
     const SYSTEM: &str = "S-1-5-18";
     const ADMINISTRATORS: &str = "S-1-5-32-544";
 
@@ -203,10 +205,7 @@ mod windows {
             return Ok(Opened { data, outdated: true });
         }
         // Any account of the computer could have.
-        let owner = owner(file)?;
-        let trusted =
-            owner == SYSTEM || owner == ADMINISTRATORS || owner == oxiwg_ipc::transport::current_user()?;
-        if !trusted {
+        if !is_trusted(file)? {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "this tunnel was not saved by OxiWG: another user of this computer created its file",
@@ -216,6 +215,12 @@ mod windows {
             data,
             outdated: false,
         })
+    }
+
+    /// Whether SYSTEM, an administrator or this same user created a file or folder.
+    pub fn is_trusted(file: &File) -> io::Result<bool> {
+        let owner = owner(file)?;
+        Ok(owner == SYSTEM || owner == ADMINISTRATORS || owner == oxiwg_ipc::transport::current_user()?)
     }
 
     /// The SID of a file's owner.
@@ -313,7 +318,15 @@ mod windows {
     }
 
     pub fn restrict_dir(dir: &Path) -> io::Result<()> {
-        let descriptor = Descriptor::new(DIR_ACCESS)?;
+        set_access(dir, DIR_ACCESS)
+    }
+
+    pub fn protect_root(dir: &Path) -> io::Result<()> {
+        set_access(dir, ROOT_ACCESS)
+    }
+
+    fn set_access(dir: &Path, sddl: &str) -> io::Result<()> {
+        let descriptor = Descriptor::new(sddl)?;
         let (mut present, mut defaulted, mut dacl) = (0, 0, null_mut::<ACL>());
         // SAFETY: valid descriptor; the access list points into it and is only used while it lives.
         unsafe {

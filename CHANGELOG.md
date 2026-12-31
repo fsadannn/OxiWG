@@ -16,6 +16,13 @@ What changes for people who use OxiWG, newest version first. The format follows
   answers look alive.
 - **Userspace and TAP:** the numbers that identify a session on the network are now random. They were
   predictable, which made it easier to follow a device from one network to another.
+- **All engines:** security review of the rest of OxiWG, with these fixes:
+  - **Windows and macOS:** with the kill switch on, DNS queries only leave through the tunnel, also while it
+    is reconnecting. A DNS server of your local network still works with _Allow local network_.
+  - **Windows:** computers with several users are better protected from each other: OxiWG's data folder can
+    only be changed by administrators, and OxiWG's programs check who they are talking to. Anything in that
+    folder that another user put there is set aside, with a name ending in `.untrusted-` and a number.
+  - The preshared key could end up in a debug message.
 
 ### Fixed
 
@@ -32,6 +39,11 @@ What changes for people who use OxiWG, newest version first. The format follows
   turning that off, and the other way round (_Key not valid for use in specified state_). Existing tunnels
   are converted when this version starts; one saved before the last switch has to be imported again, or
   switch back once so that it is converted too.
+
+- A mistake in `DNS =`, such as `1.1.1.300`, is reported when importing or saving the tunnel. Before, it was
+  taken as a search domain and the tunnel went up without that server.
+- **Userspace and TAP:** a packet too big for the tunnel could stop the engine, and an error of the network
+  that didn't go away could use a whole processor core.
 
 ## [0.1.5] - 2026-12-29
 
