@@ -119,6 +119,16 @@ fn main() -> ExitCode {
         args.first(),
         Some(&"service" | &"install" | &"uninstall" | &"stop")
     ) || args.get(..2) == Some(&["run", "--helper"]);
+    // Before anything is written there. Whoever only looks at a file (`check`) may not be an
+    // administrator, and writes nothing. A folder chosen for development is left as it is.
+    #[cfg(windows)]
+    if !matches!(args.first(), None | Some(&"check"))
+        && std::env::var_os("OXIWG_DATA_DIR").is_none()
+        && let Err(e) = oxiwg_daemon::secure_data_dir(&data_root())
+    {
+        eprintln!("oxiwg-service: the data folder can't be used: {e}");
+        return ExitCode::FAILURE;
+    }
     oxiwg_reports::crash::install(crash_dir(), "oxiwg-service");
     // On Windows the elevated helper gets a hidden console of its own, so stderr looks like
     // a terminal nobody can see: those modes always log to the file there.

@@ -170,6 +170,9 @@ impl Crew {
         cipher: impl Fn(&[u8], &mut Processed) + Send + 'static,
     ) -> Receiver<Processed> {
         let (done, result) = sync_channel(1);
+        if self.helpers.is_empty() {
+            return result; // closed: all the helpers died since the last look
+        }
         self.next = (self.next + 1) % self.helpers.len();
         let job = Job {
             cipher: Box::new(cipher),

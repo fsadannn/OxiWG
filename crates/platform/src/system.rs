@@ -67,6 +67,13 @@ impl FirewallPolicy {
     pub fn is_noop(&self) -> bool {
         !self.kill_switch && self.dns_servers.is_none() && !self.block_ipv6
     }
+
+    /// Whether DNS to `server`, one of [`dns_servers`](Self::dns_servers), may only leave through
+    /// the tunnel. Without this, the kill switch would let it out by the physical network while
+    /// the tunnel is being rebuilt. The local network's own server stays reachable if it is allowed.
+    pub fn only_through_tunnel(&self, server: IpAddr) -> bool {
+        self.kill_switch && !self.allowed_networks.iter().any(|n| n.contains(&server))
+    }
 }
 
 pub trait Firewall: Send {

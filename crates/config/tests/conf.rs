@@ -36,6 +36,48 @@ fn private_key_is_hidden_in_debug() {
 }
 
 #[test]
+fn preshared_and_misspelled_keys_are_hidden_in_debug() {
+    let key = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
+    let psk = "TrMvSoP4jYQlY6RIzBgbssQqY3vxI2Pi+y71lOWWXX0=";
+    let text = format!(
+        "[Interface]\nPrivateKey = {key}\nPrivatKey = {psk}\nAddress = 10.0.0.2/32\n\
+         [Peer]\nPublicKey = {key}\nPresharedKey = {psk}\nPresharedKy = {psk}\nAllowedIPs = 0.0.0.0/0\n"
+    );
+    let cfg: TunnelConfig = text.parse().unwrap();
+    assert!(cfg.peers[0].preshared_key.is_some());
+    let dbg = format!("{cfg:?}");
+    assert!(dbg.contains("PrivatKey") && dbg.contains("PresharedKy"));
+    assert!(!dbg.contains(psk), "{dbg}");
+}
+
+#[test]
+fn dns_takes_servers_and_domains_but_not_mistakes() {
+    let parse = |dns: &str| {
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        format!("[Interface]\nPrivateKey = {key}\nAddress = 10.0.0.2/32\nDNS = {dns}\n")
+            .parse::<TunnelConfig>()
+    };
+    let good = "1.1.1.1, fd00::1, corp.example, example.com., ~lan, ~., my_host, 7.example, señal.example";
+    let dns = parse(good).unwrap().interface.dns;
+    assert_eq!(dns.servers.len(), 2);
+    assert_eq!(dns.search_domains.len(), 7);
+    for bad in [
+        "1.1.1.300",
+        "1.1.1",
+        "-x",
+        "--flag",
+        "a b",
+        "a..b",
+        "1.1.1.1:53",
+        "a;b",
+        "a/b",
+        "~",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn keys_are_case_insensitive_and_bare_ip_is_host_route() {
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
     let text = format!(

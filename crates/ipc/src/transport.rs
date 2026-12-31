@@ -4,6 +4,7 @@
 //! - Windows: SYSTEM, administrators and one user: who started the on-demand helper, or who
 //!   installed the service from the app. A service installed by other means (the installer, by
 //!   hand) lets in every interactively logged-on user.
+//!   The client, in turn, only talks to a pipe that one of them created.
 //! - Unix: root and the members of one group (`oxiwg`, else `sudo` or `wheel` on Linux;
 //!   `admin` on macOS). Without any of those groups, only root. An on-demand helper instead
 //!   gives the socket to the user who started it (see [`Listener::bind`]).
@@ -105,8 +106,15 @@ pub fn current_user() -> std::io::Result<Owner> {
     sys::current_user()
 }
 
-/// The Windows pipe's access list. Protected: full access for SYSTEM and administrators, and
-/// read/write for `owner` (a SID) only, or for every interactive user without one.
+/// What a client may do with the Windows pipe: read and write (`FILE_GENERIC_READ` and
+/// `FILE_GENERIC_WRITE`), but not `FILE_CREATE_PIPE_INSTANCE`, which generic writing includes.
+/// With it, a user could add an end of the pipe of their own and get what others send.
+#[cfg(any(windows, test))]
+const CLIENT_ACCESS: u32 = 0x0012_019b;
+
+/// The Windows pipe's access list. Protected: full access for SYSTEM, administrators and who
+/// runs the service (one of them, except in a developer's tests), and read/write for `owner` (a
+/// SID) only, or for every interactive user without one.
 #[cfg(any(windows, test))]
 fn sddl(owner: Option<&str>) -> std::io::Result<String> {
     // The SID becomes part of the descriptor, so nothing else may slip in.
@@ -126,7 +134,9 @@ fn sddl(owner: Option<&str>) -> std::io::Result<String> {
             ));
         }
     };
-    Ok(format!("D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;{user})"))
+    Ok(format!(
+        "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x{CLIENT_ACCESS:x};;;{user})"
+    ))
 }
 
 impl Listener {
@@ -253,17 +263,20 @@ mod sys {
     use std::ptr::{null, null_mut};
 
     use windows_sys::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE,
-        GetLastError, INVALID_HANDLE_VALUE, LocalFree,
+        ERROR_ACCESS_DENIED, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GetLastError, INVALID_HANDLE_VALUE,
+        LocalFree,
     };
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+        SDDL_REVISION_1, SE_KERNEL_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+        TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
+        SECURITY_IDENTIFICATION, SECURITY_SQOS_PRESENT,
     };
     use windows_sys::Win32::System::Pipes::{
         ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
@@ -292,8 +305,8 @@ mod sys {
         // TOKEN_USER followed by its SID (68 bytes at most); u64s keep it aligned.
         let mut buf = [0u64; 32];
         let mut len = 0u32;
-        // SAFETY: the buffer is writable for the size given and aligned for TOKEN_USER; the
-        // string is NUL-terminated, only read here, and freed with LocalFree.
+        // SAFETY: the buffer is writable for the size given and aligned for TOKEN_USER, and its
+        // SID points into it.
         unsafe {
             if GetTokenInformation(
                 token.as_raw_handle(),
@@ -306,8 +319,17 @@ mod sys {
                 return Err(io::Error::last_os_error());
             }
             let user = &*buf.as_ptr().cast::<TOKEN_USER>();
-            let mut text: *mut u16 = null_mut();
-            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+            sid_text(user.User.Sid)
+        }
+    }
+
+    /// SAFETY: `sid` must be a valid SID.
+    unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+        let mut text: *mut u16 = null_mut();
+        // SAFETY: as the caller promises; the string is NUL-terminated, only read here, and
+        // freed with LocalFree.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut text) == 0 {
                 return Err(io::Error::last_os_error());
             }
             let n = (0..).take_while(|&i| *text.add(i) != 0).count();
@@ -317,6 +339,45 @@ mod sys {
         }
     }
 
+    /// The SID of who created the pipe.
+    fn pipe_owner(pipe: &File) -> io::Result<String> {
+        let (mut sid, mut descriptor): (PSID, PSECURITY_DESCRIPTOR) = (null_mut(), null_mut());
+        // SAFETY: open pipe; the SID points into the descriptor, freed after its last use.
+        unsafe {
+            let code = GetSecurityInfo(
+                pipe.as_raw_handle(),
+                SE_KERNEL_OBJECT,
+                OWNER_SECURITY_INFORMATION,
+                &mut sid,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                &mut descriptor,
+            );
+            if code != 0 {
+                return Err(io::Error::from_raw_os_error(code as i32));
+            }
+            let text = sid_text(sid);
+            LocalFree(descriptor);
+            text
+        }
+    }
+
+    /// Anyone may create a pipe with this name while the service isn't running, and would get
+    /// the private keys of the tunnels being saved. The service's is owned by SYSTEM or, for an
+    /// elevated helper, by the administrators; one of this same user is no danger to them.
+    fn check_server(pipe: File) -> io::Result<File> {
+        const TRUSTED: [&str; 2] = ["S-1-5-18", "S-1-5-32-544"];
+        let owner = pipe_owner(&pipe)?;
+        if TRUSTED.contains(&owner.as_str()) || owner == current_user()? {
+            return Ok(pipe);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another user of this computer is pretending to be OxiWG's service",
+        ))
+    }
+
     pub fn connect(endpoint: &str) -> io::Result<File> {
         let name = wide(endpoint);
         loop {
@@ -324,16 +385,17 @@ mod sys {
             let h = unsafe {
                 CreateFileW(
                     name.as_ptr(),
-                    GENERIC_READ | GENERIC_WRITE,
+                    super::CLIENT_ACCESS,
                     0,
                     null(),
                     OPEN_EXISTING,
-                    0,
+                    // The other end can see who this is, but not act as this user.
+                    SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                     null_mut(),
                 )
             };
             if h != INVALID_HANDLE_VALUE {
-                return Ok(file(h));
+                return check_server(file(h));
             }
             let e = io::Error::last_os_error();
             match e.raw_os_error().map(|c| c as u32) {
@@ -462,43 +524,72 @@ mod sys {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn pipe_access_is_for_the_owner_or_interactive_users() {
-        assert_eq!(sddl(None).unwrap(), "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)");
+        assert_eq!(
+            sddl(None).unwrap(),
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;IU)"
+        );
         assert_eq!(
             sddl(Some("S-1-5-21-1-2-3-1001")).unwrap(),
-            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;S-1-5-21-1-2-3-1001)"
+            "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x12019b;;;S-1-5-21-1-2-3-1001)"
         );
         for bad in ["", "WD", "S-1-", "S-1-5-", "S-1-1-0)(A;;GA;;;WD"] {
             assert!(sddl(Some(bad)).is_err(), "{bad}");
         }
     }
 
+    /// Answers one client until it leaves.
+    fn answer(mut c: Connection) {
+        while let Ok(req) = c.recv::<Request>() {
+            let resp = match req {
+                Request::Hello { .. } => Response::Hello {
+                    version: PROTOCOL_VERSION,
+                },
+                _ => Response::Ok,
+            };
+            c.send(&resp).unwrap();
+        }
+    }
+
     #[test]
+    #[cfg(unix)]
     fn hello_and_request_over_a_socket() {
         let path = std::env::temp_dir().join(format!("oxiwg-test-{}.sock", std::process::id()));
         let endpoint = path.to_string_lossy().into_owned();
         let mut listener = Listener::bind(&endpoint, None).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut c = listener.accept().unwrap();
-            while let Ok(req) = c.recv::<Request>() {
-                let resp = match req {
-                    Request::Hello { .. } => Response::Hello {
-                        version: PROTOCOL_VERSION,
-                    },
-                    _ => Response::Ok,
-                };
-                c.send(&resp).unwrap();
-            }
-        });
+        let server = std::thread::spawn(move || answer(listener.accept().unwrap()));
         let mut c = connect(&endpoint).unwrap();
         assert_eq!(c.request(&Request::Disconnect).unwrap(), Response::Ok);
         drop(c);
         server.join().unwrap();
         assert!(!path.exists(), "the socket file is removed with the listener");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn several_clients_over_a_pipe() {
+        let endpoint = format!(r"\\.\pipe\oxiwg-test-{}", std::process::id());
+        let mut listener = Listener::bind(&endpoint, Some(current_user().unwrap())).unwrap();
+        let server = std::thread::spawn(move || {
+            for _ in 0..2 {
+                answer(listener.accept().unwrap());
+            }
+        });
+        for _ in 0..2 {
+            // The second end of the pipe may not be there yet.
+            let mut c = (0..50)
+                .find_map(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    connect(&endpoint).ok()
+                })
+                .unwrap();
+            assert_eq!(c.request(&Request::Disconnect).unwrap(), Response::Ok);
+        }
+        server.join().unwrap();
     }
 }

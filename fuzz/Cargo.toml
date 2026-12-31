@@ -1,0 +1,66 @@
+[package]
+name = "oxiwg-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde = "1"
+oxiwg-config = { path = "../crates/config" }
+oxiwg-dnsleak = { path = "../crates/dnsleak" }
+oxiwg-ipc = { path = "../crates/ipc", features = ["usage-log"] }
+oxiwg-l2 = { path = "../crates/l2" }
+oxiwg-platform = { path = "../crates/platform" }
+oxiwg-reports = { path = "../crates/reports", features = ["usage-log"] }
+oxiwg-server = { path = "../crates/server" }
+oxiwg-server-panel = { path = "../crates/server-panel" }
+
+# Its own workspace: it needs nightly and is only built to fuzz.
+[workspace]
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ipc"
+path = "fuzz_targets/ipc.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "ethernet"
+path = "fuzz_targets/ethernet.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "offload"
+path = "fuzz_targets/offload.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "server_conf"
+path = "fuzz_targets/server_conf.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "panel_http"
+path = "fuzz_targets/panel_http.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "reports"
+path = "fuzz_targets/reports.rs"
+test = false
+doc = false

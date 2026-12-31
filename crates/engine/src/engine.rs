@@ -27,7 +27,6 @@ const MIN_PARALLEL: usize = 16 * 1024;
 #[cfg(feature = "parallel-crypto")]
 const SEND_QUEUE: usize = 8;
 /// Most bytes padding adds to a packet.
-#[cfg(feature = "parallel-crypto")]
 const MAX_PADDING: usize = 15;
 /// boringtun's timers want a call every 250 ms while anything is going on (handshake
 /// retries, rekeys); an idle tunnel only has keepalives and session expiry, measured in
@@ -38,6 +37,8 @@ const IDLE_TIMER_TICK: Duration = Duration::from_secs(1);
 const IDLE_AFTER: Duration = Duration::from_secs(3);
 /// Safety net only: stopping wakes the UDP thread with a datagram to itself.
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
+/// Before reading again after an error of the UDP socket.
+const SOCKET_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// Handshakes per second before asking for cookies (boringtun's limit).
 const HANDSHAKE_RATE_LIMIT: u64 = 100;
 /// WireGuard drops a session this long after its handshake (`Reject-After-Time`).
@@ -634,6 +635,15 @@ fn read_loop(s: &Shared, mut offload: impl FnMut(&mut PacketBatch, Duration) -> 
                 trace!(%dst_ip, "no peer for destination");
                 continue;
             };
+            // Only one larger than the MTU, if someone raised the adapter's, doesn't fit yet.
+            let needed = packet.len() + OVERHEAD + MAX_PADDING;
+            if out.spare().len() < needed {
+                out.flush(s);
+                if out.spare().len() < needed {
+                    debug!(len = packet.len(), "packet too big; dropped");
+                    continue;
+                }
+            }
             let mut peer = lock(&s.peers[i]);
             let endpoint = peer.endpoint;
             match peer.tunn.encapsulate(packet, out.spare()) {
@@ -993,7 +1003,8 @@ fn receive_loop(s: &Shared, #[allow(unused_mut)] mut writer: Writer<'_>) {
                 Err(e) if is_transient(&e) => continue,
                 Err(e) => {
                     warn!(error = %e, "UDP socket error");
-                    continue;
+                    // It may not go away: don't spin or fill the log.
+                    thread::park_timeout(SOCKET_ERROR_PAUSE);
                 }
             }
         }
@@ -1010,7 +1021,8 @@ fn receive_loop(s: &Shared, #[allow(unused_mut)] mut writer: Writer<'_>) {
                 Err(e) if is_transient(&e) => continue,
                 Err(e) => {
                     warn!(error = %e, "UDP socket error");
-                    continue;
+                    // It may not go away: don't spin or fill the log.
+                    thread::park_timeout(SOCKET_ERROR_PAUSE);
                 }
             }
         }

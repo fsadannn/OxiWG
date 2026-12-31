@@ -50,6 +50,16 @@ impl Clients {
     }
 }
 
+/// Counts a client out when its thread ends, however it ends.
+struct Gone<'a>(&'a Clients);
+
+impl Drop for Gone<'_> {
+    fn drop(&mut self) {
+        self.0.touch();
+        self.0.count.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// Runs until a stop request. `on_ready` receives the sender that stops the service, for
 /// whatever outside event should do it (a signal, the Windows service manager).
 pub fn run(
@@ -142,9 +152,9 @@ pub fn run(
                     let (d, c, stop) = (d.clone(), clients.clone(), stop.clone());
                     c.count.fetch_add(1, Ordering::SeqCst);
                     std::thread::spawn(move || {
+                        // Also if it panics: a helper stops when nobody is left.
+                        let _gone = Gone(&c);
                         serve(&d, conn, opts.mode, &stop);
-                        c.touch();
-                        c.count.fetch_sub(1, Ordering::SeqCst);
                     });
                 }
                 Err(e) => {

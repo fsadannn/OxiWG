@@ -581,7 +581,9 @@ fn echo(
     };
     let ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX).max(1);
     // Room for the reply struct, the echoed data and an ICMP error message.
-    let mut reply = vec![0u8; size_of::<ICMP_ECHO_REPLY>() + payload.len() + 64];
+    // u64s keep it aligned for the struct.
+    let mut reply = vec![0u64; (size_of::<ICMP_ECHO_REPLY>() + payload.len() + 64).div_ceil(8)];
+    let reply_len = size_of_val(&reply[..]) as u32;
     let start = std::time::Instant::now();
     // SAFETY: handles are checked and closed; the buffers outlive the calls and their sizes
     // are passed; the reply is read only after the API reports one.
@@ -599,7 +601,7 @@ fn echo(
                     payload.len() as u16,
                     if unfragmented.is_some() { &options } else { null() },
                     reply.as_mut_ptr().cast(),
-                    reply.len() as u32,
+                    reply_len,
                     ms,
                 );
                 let err = std::io::Error::last_os_error();
@@ -629,7 +631,7 @@ fn echo(
                     payload.len() as u16,
                     null(),
                     reply.as_mut_ptr().cast(),
-                    reply.len() as u32,
+                    reply_len,
                     ms,
                 );
                 let err = std::io::Error::last_os_error();

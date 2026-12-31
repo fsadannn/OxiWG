@@ -126,7 +126,7 @@ fn read(stream: &mut TcpStream) -> Result<Request, Option<Response>> {
 
 /// The request without its body, the length of its head and of its body. `None` if there is more
 /// to come.
-fn parse_head(data: &[u8]) -> Result<Option<(Request, usize, usize)>, &'static str> {
+pub(crate) fn parse_head(data: &[u8]) -> Result<Option<(Request, usize, usize)>, &'static str> {
     let mut headers = [httparse::EMPTY_HEADER; MAX_HEADERS];
     let mut parsed = httparse::Request::new(&mut headers);
     let head = match parsed.parse(data) {
