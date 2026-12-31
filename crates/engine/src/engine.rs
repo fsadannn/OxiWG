@@ -40,20 +40,49 @@ const IDLE_AFTER: Duration = Duration::from_secs(3);
 const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
 /// Handshakes per second before asking for cookies (boringtun's limit).
 const HANDSHAKE_RATE_LIMIT: u64 = 100;
-/// First byte of a WireGuard data message.
+/// WireGuard drops a session this long after its handshake (`Reject-After-Time`).
+const SESSION_LIFE: Duration = Duration::from_secs(180);
+/// WireGuard message types (first byte).
+const MSG_HANDSHAKE_INIT: u8 = 1;
 const MSG_DATA: u8 = 4;
 const COOKIE_REPLY_LEN: usize = 64;
 
-#[derive(Debug, Clone, Default)]
+/// Prepares the engine's UDP socket before anything is sent through it.
+pub type SocketHook = Arc<dyn Fn(&UdpSocket) -> std::io::Result<()> + Send + Sync>;
+
+#[derive(Clone, Default)]
 pub struct EngineOptions {
     /// Local IP for the UDP socket. Defaults to all (`0.0.0.0` or `::` depending on the endpoint).
     pub bind_ip: Option<IpAddr>,
+    /// Android has to keep the socket out of the VPN here (`VpnService.protect`), or the
+    /// encrypted packets would go back into the tunnel. If it fails, the engine doesn't start.
+    pub socket_hook: Option<SocketHook>,
+}
+
+impl std::fmt::Debug for EngineOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineOptions")
+            .field("bind_ip", &self.bind_ip)
+            .field("socket_hook", &self.socket_hook.is_some())
+            .finish()
+    }
 }
 
 struct Peer {
     public_key: Key,
     tunn: Tunn,
     endpoint: Option<SocketAddr>,
+    /// When the first handshake request was sent since the peer last proved to be there.
+    asked: Option<Instant>,
+}
+
+impl Peer {
+    /// Call it with every message the tunnel wants sent.
+    fn note_sent(&mut self, message: &[u8]) {
+        if message.first() == Some(&MSG_HANDSHAKE_INIT) && self.asked.is_none() {
+            self.asked = Some(Instant::now());
+        }
+    }
 }
 
 struct Shared {
@@ -70,8 +99,10 @@ struct Shared {
     /// When the engine started; `last_activity` counts milliseconds from it.
     epoch: Instant,
     last_activity: AtomicU64,
-    /// UDP segmentation offload works on this socket (Linux); turned off at the first failure.
-    #[cfg(target_os = "linux")]
+    /// The last send failed, so the next failure isn't news.
+    send_failing: AtomicBool,
+    /// UDP segmentation offload works on this socket (Linux and Android); turned off at the first failure.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     gso: AtomicBool,
 }
 
@@ -138,6 +169,7 @@ impl UserspaceEngine {
                 public_key: p.public_key,
                 tunn,
                 endpoint,
+                asked: None,
             }));
         }
 
@@ -151,11 +183,24 @@ impl UserspaceEngine {
             IpAddr::V4(Ipv4Addr::UNSPECIFIED)
         });
         let socket = UdpSocket::bind((bind_ip, config.interface.listen_port.unwrap_or(0)))?;
+        if let Some(hook) = &options.socket_hook {
+            hook(&socket)?;
+        }
         socket.set_read_timeout(Some(SOCKET_TIMEOUT))?;
         grow_buffers(&socket);
         info!(local = %socket.local_addr()?, peers = peers.len(), mtu, "userspace engine running");
 
         let buf_len = (usize::from(mtu) + OVERHEAD).max(MIN_BUF) + 64;
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let gso = {
+            // Never on Android: some phones' kernels accept every batch and lose it, without
+            // an error to fall back on. A phone needs far less speed
+            // than GSO gives.
+            let supported = crate::batch::gso_supported(&socket);
+            let used = supported && cfg!(target_os = "linux");
+            info!(supported, used, "UDP GSO");
+            used
+        };
         let shared = Arc::new(Shared {
             device,
             socket,
@@ -168,8 +213,9 @@ impl UserspaceEngine {
             stop: AtomicBool::new(false),
             epoch: Instant::now(),
             last_activity: AtomicU64::new(0),
-            #[cfg(target_os = "linux")]
-            gso: AtomicBool::new(true),
+            send_failing: AtomicBool::new(false),
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            gso: AtomicBool::new(gso),
         });
 
         let spawn = |name: &str, f: fn(&Shared)| {
@@ -207,6 +253,38 @@ impl UserspaceEngine {
             })
             .collect();
         TunnelStats { peers }
+    }
+
+    /// Starts a handshake with every peer that has an endpoint, instead of waiting for the first
+    /// packet or keepalive: the tunnel is known to work (or not) right away.
+    pub fn start_handshakes(&self) {
+        let mut dst = vec![0u8; self.shared.buf_len];
+        for p in &self.shared.peers {
+            let mut peer = lock(p);
+            if peer.endpoint.is_none() {
+                continue;
+            }
+            let endpoint = peer.endpoint;
+            if let TunnResult::WriteToNetwork(out) = peer.tunn.format_handshake_initiation(&mut dst, false) {
+                peer.note_sent(out);
+                self.shared.send(out, endpoint);
+            }
+        }
+    }
+
+    /// Since when the tunnel waits for an answer to a handshake request. `None` if no peer owes
+    /// one, or if another peer still has a valid session: then the tunnel isn't cut off.
+    pub fn unanswered_since(&self) -> Option<Instant> {
+        let mut last = None;
+        for p in &self.shared.peers {
+            let peer = lock(p);
+            match peer.asked {
+                Some(asked) => last = last.max(Some(asked)),
+                None if peer.tunn.stats().0.is_some_and(|age| age < SESSION_LIFE) => return None,
+                None => {}
+            }
+        }
+        last
     }
 
     pub fn stop(mut self) {
@@ -286,12 +364,29 @@ impl Shared {
         let _ = self.socket.send_to(&[], addr);
     }
 
+    /// Logs when sending starts to fail (no network, for one) and when it works again; not
+    /// every packet in between.
+    fn note_send(&self, to: SocketAddr, error: Option<std::io::Error>) {
+        match error {
+            Some(e) => {
+                if !self.send_failing.swap(true, Ordering::Relaxed) {
+                    warn!(%to, error = %e, "UDP sends are failing");
+                }
+            }
+            // A plain load on the hot path.
+            None if self.send_failing.load(Ordering::Relaxed) => {
+                self.send_failing.store(false, Ordering::Relaxed);
+                info!("UDP sends work again");
+            }
+            None => {}
+        }
+    }
+
     fn send(&self, data: &[u8], to: Option<SocketAddr>) {
         match to {
             Some(addr) => {
-                if let Err(e) = self.socket.send_to(data, addr) {
-                    debug!(%addr, error = %e, "UDP send failed");
-                }
+                let sent = self.socket.send_to(data, addr);
+                self.note_send(addr, sent.err());
             }
             None => trace!("peer has no known endpoint; packet dropped"),
         }
@@ -322,7 +417,7 @@ impl Shared {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 fn gso_unavailable(e: &std::io::Error) -> bool {
     matches!(
         e.raw_os_error(),
@@ -391,10 +486,11 @@ impl Outbox {
         match self.to {
             None => trace!("peer has no known endpoint; packet dropped"),
             Some(to) => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 if self.count > 1 && s.gso.load(Ordering::Relaxed) {
                     match crate::batch::send_segments(&s.socket, data, self.segment, to) {
                         Ok(()) => {
+                            s.note_send(to, None);
                             self.reset();
                             return;
                         }
@@ -403,7 +499,7 @@ impl Outbox {
                             s.gso.store(false, Ordering::Relaxed);
                         }
                         Err(e) => {
-                            debug!(%to, error = %e, "UDP send failed");
+                            s.note_send(to, Some(e));
                             self.reset();
                             return;
                         }
@@ -533,6 +629,7 @@ fn read_loop(s: &Shared, mut offload: impl FnMut(&mut PacketBatch, Duration) -> 
             match peer.tunn.encapsulate(packet, out.spare()) {
                 TunnResult::WriteToNetwork(d) => {
                     let len = d.len();
+                    peer.note_sent(d);
                     drop(peer);
                     out.commit(s, len, endpoint);
                 }
@@ -601,13 +698,16 @@ fn send_run<'a>(s: &Shared, datagrams: impl Iterator<Item = &'a [u8]>, to: Socke
 fn flush_run(s: &Shared, run: &[std::io::IoSlice<'_>], to: SocketAddr) {
     if run.len() > 1 && s.gso.load(Ordering::Relaxed) {
         match crate::batch::send_pieces(&s.socket, run, run[0].len(), to) {
-            Ok(()) => return,
+            Ok(()) => {
+                s.note_send(to, None);
+                return;
+            }
             Err(e) if gso_unavailable(&e) => {
                 debug!(error = %e, "UDP GSO unavailable; sending datagrams one by one");
                 s.gso.store(false, Ordering::Relaxed);
             }
             Err(e) => {
-                debug!(%to, error = %e, "UDP send failed");
+                s.note_send(to, Some(e));
                 return;
             }
         }
@@ -840,6 +940,7 @@ fn write_opened(s: &Shared, i: usize, session: u32, from: SocketAddr, work: &cra
     if work.authentic > 0 {
         let mut peer = lock(&s.peers[i]);
         peer.tunn.note_received(session, work.bytes);
+        peer.asked = None;
         if peer.endpoint != Some(from) {
             debug!(%from, "peer endpoint changed");
             peer.endpoint = Some(from);
@@ -857,7 +958,7 @@ fn write_opened(s: &Shared, i: usize, session: u32, from: SocketAddr, work: &cra
 fn receive_loop(s: &Shared, #[allow(unused_mut)] mut writer: Writer<'_>) {
     let mut out = PacketBatch::default();
     let mut dst = vec![0u8; 65536];
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         if crate::batch::enable_gro(&s.socket) {
             debug!("UDP GRO enabled");
@@ -887,7 +988,7 @@ fn receive_loop(s: &Shared, #[allow(unused_mut)] mut writer: Writer<'_>) {
             }
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     {
         let mut src = vec![0u8; 65536];
         while !s.stopped() {
@@ -974,6 +1075,9 @@ fn handle_datagram(s: &Shared, datagram: &[u8], from: SocketAddr, dst: &mut [u8]
         }
         break;
     }
+    if authentic {
+        peer.asked = None;
+    }
     // Roaming: the peer may change IP/port; reply to where it last spoke from. Only
     // authenticated datagrams count, or anyone could redirect the tunnel's traffic by
     // spoofing a packet with a valid-looking header.
@@ -1008,7 +1112,10 @@ fn timer_loop(s: &Shared) {
             let mut peer = lock(p);
             let endpoint = peer.endpoint;
             match peer.tunn.update_timers(&mut dst) {
-                TunnResult::WriteToNetwork(out) => s.send(out, endpoint),
+                TunnResult::WriteToNetwork(out) => {
+                    peer.note_sent(out);
+                    s.send(out, endpoint);
+                }
                 TunnResult::Err(WireGuardError::ConnectionExpired) => {}
                 TunnResult::Err(e) => debug!(?e, "timer error"),
                 _ => {}

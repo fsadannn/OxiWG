@@ -50,6 +50,14 @@ impl Waker {
         unsafe { libc::write(self.write.as_raw_fd(), [1u8].as_ptr().cast(), 1) };
     }
 
+    /// Takes earlier wake-ups back, so waiting works again: for a device that outlives the
+    /// engine that was stopped.
+    pub fn clear(&self) {
+        let mut buf = [0u8; 64];
+        // SAFETY: reads into a valid buffer of that length; the pipe is non-blocking.
+        while unsafe { libc::read(self.read.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+    }
+
     /// Waits until `fd` is readable (`true`), or the waker was woken or [`IDLE_WAIT_MS`] passed
     /// (`false`).
     pub fn wait_readable(&self, fd: libc::c_int) -> io::Result<bool> {
@@ -101,5 +109,11 @@ mod tests {
         assert!(!w.wait_readable(idle.read.as_raw_fd()).unwrap());
         assert!(start.elapsed() < Duration::from_millis(1000));
         t.join().unwrap();
+
+        // Stays signalled until cleared; then it waits for the descriptor again.
+        assert!(!w.wait_readable(idle.read.as_raw_fd()).unwrap());
+        w.clear();
+        idle.wake();
+        assert!(w.wait_readable(idle.read.as_raw_fd()).unwrap());
     }
 }

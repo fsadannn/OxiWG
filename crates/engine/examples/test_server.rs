@@ -177,6 +177,7 @@ fn main() {
     };
     let options = EngineOptions {
         bind_ip: Some(ip.parse().expect("bind ip")),
+        ..EngineOptions::default()
     };
     let engine = UserspaceEngine::start(&config, Arc::new(device), options).expect("start the server");
     let endpoint = engine.local_addr().expect("server address");

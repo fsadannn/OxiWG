@@ -7,7 +7,6 @@ mod dnscheck;
 mod history;
 mod latency;
 mod secret;
-mod silence;
 mod store;
 #[cfg(feature = "usage-log")]
 mod usage;

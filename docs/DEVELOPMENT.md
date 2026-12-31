@@ -35,6 +35,8 @@ OxiWG is one Cargo workspace split into three programs:
 | `oxiwg-service`                          | Privileged service/daemon binary (`oxiwg-service`)                                                                                         |
 | `oxiwg-dnsleak`                          | DNS leak test: the online probe through bash.ws and the verdict the UI and CLI show                                                        |
 | `oxiwg-reports`                          | Local crash reports (panic hook, every build) and, with the `usage-log` feature, the usage log, verbose mode, scrubbing and the zip export |
+| `oxiwg-mobile`                           | A tunnel inside a phone app: the userspace engine over a TUN descriptor from the system, and whether the server answers                    |
+| `oxiwg-android`                          | JNI layer between the Android app (`mobile/`) and `oxiwg-mobile`                                                                           |
 | `oxiwg-cli`                              | `oxiwg` command                                                                                                                            |
 | `oxiwg-tray`                             | Tray app with an on-demand iced window                                                                                                     |
 | `oxiwg-server`                           | Managing the devices of a `wg-quick` server: edits its `.conf`, applies changes live, backups                                              |
@@ -135,6 +137,62 @@ the tunnel's own address or DNS server. DNS protection still applies to the LAN'
 switch off, except to the local network, the allowed adapters and an IPv6 endpoint. It refuses instead of
 dropping, so programs fall back to IPv4 at once. If that is all the firewall has to do and it fails (no
 `nft`), the tunnel still connects, with a warning in the log.
+
+### The Android app
+
+`mobile/` is a Flutter app. For now it is a **bare test build**, to measure the engine's speed and battery
+use on real phones before the real screens: one tunnel, imported from a `.conf`, with traffic, handshake
+and a report to save. Packets never leave Rust:
+
+```
+ Flutter (lib/)  ── MethodChannel ──  MainActivity.kt
+                                      TunnelService.kt (VpnService)  ── JNI ──  oxiwg-android
+                                                                                oxiwg-mobile ── oxiwg-engine
+```
+
+- `TunnelService` creates the TUN with Android's `VpnService.Builder` and hands its descriptor to Rust. It
+  runs in the foreground without Flutter, so the tunnel stays up with the window closed. Android's
+  _Always-on VPN_ and the restart after being killed go through the same start.
+- `oxiwg-mobile` has nothing of Android: what only the app can do (keep the socket out of the VPN, look a
+  name up outside it) is its `Host` trait. An iOS app would implement it and handle the `utun` header.
+- **Networks.** When the phone moves to another network, the engine is rebuilt on the same TUN: new
+  socket, names looked up again, handshake at once. The app asks Android for the best network that isn't
+  a VPN, because its own default network is the tunnel.
+- **State.** As on the desktop (`oxiwg_manager::silence`): connected after a handshake, reconnecting when
+  a handshake request goes 15 s without an answer. While the server is silent the engine is
+  rebuilt with the usual backoff. No wait counts time asleep, so nothing wakes the phone up.
+- **MTU** is 1280 unless the `.conf` says otherwise, as in WireGuard's own app: the network changes under
+  the tunnel, so it can't be measured once on connect.
+- **IPv6.** Android blocks an address family the VPN has nothing for. The app keeps that when the tunnel
+  carries all of IPv4 or IPv6, and allows both families otherwise.
+- **UDP GSO** is off on Android. Vendors backport it to old kernels, and on a phone tested every batch got
+  lost without an error: normal downloads, uploads close to zero. So the kernel's answer
+  (`batch::gso_supported`) can't be trusted there; the log says what it answered.
+- **Log.** `oxiwg_mobile::log` writes the engine's log, every handshake message included, to a file in the
+  same private folder (up to two of 4 MB). `TestLog.kt` adds what the phone was doing: a sample every 10 s
+  while connected and awake (counters, CPU per engine thread, signal, current), screen, sleep, battery saver
+  and network changes. After connecting it also pings the tunnel's DNS server (or 1.1.1.1) with small and
+  full packets, alone and three at once. _Save report_ writes all of it where the user chooses; the
+  log is never sent anywhere. This much detail is for the test builds.
+- The `.conf` is in the app's private `no_backup` folder, not encrypted further yet.
+
+Building needs [Flutter](https://docs.flutter.dev/get-started/install), the Android SDK and NDK (Flutter
+says which version if it's missing), and the Rust target. Gradle builds the Rust part by itself:
+
+```sh
+rustup target add aarch64-linux-android
+cd mobile
+flutter analyze && flutter test
+flutter build apk --release --target-platform android-arm64   # build/app/outputs/flutter-apk/app-release.apk
+```
+
+Only 64-bit ARM is supported. For the emulator on a PC, add the `x86_64-linux-android` target and build
+with `--target-platform android-x64`.
+
+**Signing.** Android only installs an update signed with the same key as the installed app. The key is not
+in the repository: give the build its path in `OXIWG_KEYSTORE` (key alias `oxiwg`) and its password in
+`OXIWG_KEYSTORE_PASSWORD`. Without them it is signed with your computer's debug key. The test build's
+application id ends in `.test`, so it installs next to the future app instead of being replaced by it.
 
 ### The server tool
 
@@ -504,7 +562,7 @@ looks the name up again for up to 4 s and falls back to them. So with DNS blocke
 another address is only found after a manual disconnect and connect.
 
 **Dead or idle.** A rebuilt tunnel is up as soon as its engine is, whether or not the server answers.
-After a stale handshake the daemon watches for a new one (`daemon/src/silence.rs`): if none comes in 15 s
+After a stale handshake the daemon watches for a new one (`manager/src/silence.rs`): if none comes in 15 s
 although the tunnel sent something or has keepalives, its state is `Reconnecting` until the server
 answers (or, with automatic reconnect off, an error). The tray's notifications come from those changes.
 
