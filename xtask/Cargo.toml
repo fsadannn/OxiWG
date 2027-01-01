@@ -8,8 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
-# Standard library only, so it builds fast and adds nothing to cargo-deny's list.
+# Only what it needs, so it builds fast.
 [dependencies]
+clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 
 [lints]
 workspace = true
