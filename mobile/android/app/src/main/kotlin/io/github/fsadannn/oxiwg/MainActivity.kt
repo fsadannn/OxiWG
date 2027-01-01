@@ -80,7 +80,7 @@ class MainActivity : FlutterActivity() {
             }
             "select" -> {
                 store.selected = call.arguments as String
-                if (TunnelService.state != "disconnected") TunnelService.connect(this)
+                if (TunnelService.state != "disconnected") TunnelService.connect(this, "the app")
                 result.success(null)
             }
             "rename" -> {
@@ -91,7 +91,7 @@ class MainActivity : FlutterActivity() {
             }
             "remove" -> {
                 val name = call.arguments as String
-                if (TunnelService.state != "disconnected" && TunnelService.tunnel == name) TunnelService.disconnect(this)
+                if (TunnelService.state != "disconnected" && TunnelService.tunnel == name) TunnelService.disconnect(this, "the app")
                 store.remove(name)
                 result.success(null)
             }
@@ -141,12 +141,12 @@ class MainActivity : FlutterActivity() {
                 if (question != null) {
                     ask(question, ALLOW_VPN, result)
                 } else {
-                    TunnelService.connect(this)
+                    TunnelService.connect(this, "the app")
                     result.success(null)
                 }
             }
             "disconnect" -> {
-                TunnelService.disconnect(this)
+                TunnelService.disconnect(this, "the app")
                 result.success(null)
             }
             else -> result.notImplemented()
@@ -226,7 +226,7 @@ class MainActivity : FlutterActivity() {
                 }
                 ALLOW_VPN ->
                     if (resultCode == Activity.RESULT_OK) {
-                        TunnelService.connect(this)
+                        TunnelService.connect(this, "the app")
                         result.success(null)
                     } else {
                         result.error("denied", "Android needs your permission to create the VPN", null)
@@ -241,6 +241,7 @@ class MainActivity : FlutterActivity() {
     private fun saveReport(file: Uri) {
         val stream = contentResolver.openOutputStream(file, "wt") ?: error("Could not write the file")
         stream.bufferedWriter().use {
+            it.write("${TunnelService.version(this)}\n")
             it.write(report)
             it.write("\nLog times are UTC; this phone is at ${SimpleDateFormat("Z", Locale.US).format(Date())}\n\n")
             it.write(Engine.readLog())

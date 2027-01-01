@@ -61,15 +61,25 @@ class TunnelService : VpnService(), EngineHost {
         flags: Int,
         startId: Int,
     ): Int {
+        val origin = origin(intent)
         if (intent?.action == ACTION_DISCONNECT) {
+            Engine.log("asked to disconnect from $origin")
             worker.post { disconnect(null) }
             return START_NOT_STICKY
         }
-        // From the app, from Android's "Always-on VPN", or restarted after being killed.
+        Engine.log("asked to connect from $origin; ${version(this)}")
         showInForeground()
         worker.post { connect() }
         return START_STICKY
     }
+
+    /** Who started the service, for the log. */
+    private fun origin(intent: Intent?): String =
+        when {
+            intent == null -> "Android, after it was killed"
+            intent.action == SERVICE_INTERFACE -> "Android's always-on VPN"
+            else -> intent.getStringExtra(ORIGIN) ?: "somewhere unknown"
+        }
 
     /** The user disconnected from Android's settings, or another VPN took over. */
     override fun onRevoke() {
@@ -319,8 +329,9 @@ class TunnelService : VpnService(), EngineHost {
             PendingIntent.getService(
                 this,
                 1,
-                Intent(this, TunnelService::class.java).setAction(ACTION_DISCONNECT),
-                PendingIntent.FLAG_IMMUTABLE,
+                Intent(this, TunnelService::class.java).setAction(ACTION_DISCONNECT).putExtra(ORIGIN, "the notification"),
+                // Updates the one an older version of the app may have left.
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
         val action = Notification.Action.Builder(null, "Disconnect", disconnect)
         // With the phone locked, only its owner can take the tunnel down.
@@ -345,6 +356,7 @@ class TunnelService : VpnService(), EngineHost {
         private const val CHANNEL = "status"
         private const val NOTIFICATION = 1
         private const val LOCKDOWN = "lockdown"
+        private const val ORIGIN = "origin"
         private const val ACTION_DISCONNECT = "io.github.fsadannn.oxiwg.DISCONNECT"
 
         /** `disconnected`, or one of the engine's states. */
@@ -396,13 +408,28 @@ class TunnelService : VpnService(), EngineHost {
         @Volatile var measurement: Measurement? = null
             private set
 
-        fun connect(context: Context) {
+        /** [from] goes to the log: "the app", for one. */
+        fun connect(
+            context: Context,
+            from: String,
+        ) {
             state = "connecting"
-            context.startForegroundService(Intent(context, TunnelService::class.java))
+            context.startForegroundService(Intent(context, TunnelService::class.java).putExtra(ORIGIN, from))
         }
 
-        fun disconnect(context: Context) {
-            context.startService(Intent(context, TunnelService::class.java).setAction(ACTION_DISCONNECT))
+        fun disconnect(
+            context: Context,
+            from: String,
+        ) {
+            val intent = Intent(context, TunnelService::class.java).setAction(ACTION_DISCONNECT)
+            context.startService(intent.putExtra(ORIGIN, from))
+        }
+
+        /** Of this app: the name and the build number. */
+        @Suppress("DEPRECATION") // its replacement needs Android 9
+        fun version(context: Context): String {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            return "OxiWG ${info.versionName} (${info.versionCode})"
         }
     }
 }
