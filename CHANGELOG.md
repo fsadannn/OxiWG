@@ -5,6 +5,8 @@ What changes for people who use OxiWG, newest version first. The format follows
 
 ## [Unreleased]
 
+## [0.1.6] - 2027-01-01
+
 ### Security
 
 - **Linux:** updated the D-Bus library (zbus) that the tray icon and the notifications use. Another
@@ -39,7 +41,6 @@ What changes for people who use OxiWG, newest version first. The format follows
   turning that off, and the other way round (_Key not valid for use in specified state_). Existing tunnels
   are converted when this version starts; one saved before the last switch has to be imported again, or
   switch back once so that it is converted too.
-
 - A mistake in `DNS =`, such as `1.1.1.300`, is reported when importing or saving the tunnel. Before, it was
   taken as a search domain and the tunnel went up without that server.
 - **Userspace and TAP:** a packet too big for the tunnel could stop the engine, and an error of the network
@@ -124,7 +125,8 @@ it from source; macOS is still being tested.
 - **Command line:** `oxiwg` does everything the window does.
 - **Windows setup program** that installs, updates and uninstalls OxiWG.
 
-[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.5...main
+[Unreleased]: https://github.com/fsadannn/OxiWG/compare/v0.1.6...main
+[0.1.6]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.6
 [0.1.5]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.5
 [0.1.4]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.4
 [0.1.2]: https://github.com/fsadannn/OxiWG/releases/tag/v0.1.2
