@@ -19,8 +19,11 @@
 //! usage log, verbose mode, zip export); its folder ends in `-usagelog`.
 //!
 //! `cargo xtask dist-server` builds `oxiwg-server`, the server administration command, and
-//! collects it with the licenses in `dist/oxiwg-server-linux-<arch>/`. Use a `-musl` target for a
-//! program that runs on any distribution.
+//! collects it with the licenses in `dist/oxiwg-server-linux-<arch>/`. By default it is a static
+//! program (musl) that runs on any distribution, and it can be built on Windows and macOS too.
+//!
+//! `cargo xtask dist-android` builds the Android app with Flutter, which builds its Rust part, and
+//! leaves it in `dist/oxiwg-<commit>-android-arm64.apk`.
 //!
 //! With `--installer` (Windows targets), the folder is also turned into a setup program with
 //! NSIS (`installer/windows/oxiwg.nsi`): `dist/oxiwg-<version>-windows-x64-setup.exe`.
@@ -31,6 +34,8 @@ use std::fs;
 use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+
+use clap::{Args, Parser, Subcommand};
 
 /// Packages built for a release.
 const PACKAGES: &[&str] = &["oxiwg-service", "oxiwg-cli", "oxiwg-tray"];
@@ -43,6 +48,12 @@ const SERVER_PACKAGE: &str = "oxiwg-server-cli";
 const SERVER_BINARY: &str = "oxiwg-server";
 const SERVER_MANIFEST: &str = "crates/server-cli/Cargo.toml";
 const SERVER_FILES: &[&str] = &["docs/server.md", "LICENSE-MIT", "LICENSE-APACHE"];
+/// The Android app's folder and where Flutter leaves the APK in it.
+const ANDROID_DIR: &str = "mobile";
+const ANDROID_APK: &str = "build/app/outputs/flutter-apk/app-release.apk";
+/// Where mobile/android/app/build.gradle.kts finds the signing key and its password.
+const KEYSTORE: &str = "OXIWG_KEYSTORE";
+const KEYSTORE_PASSWORD: &str = "OXIWG_KEYSTORE_PASSWORD";
 /// Files copied for every platform, relative to the workspace root.
 const FILES: &[&str] = &["README.md", "LICENSE-MIT", "LICENSE-APACHE"];
 /// Extra files for Windows builds.
@@ -66,46 +77,45 @@ const INSTALLER_SCRIPT: &str = "installer/windows/oxiwg.nsi";
 /// Where NSIS's compiler is looked for on Windows, after `MAKENSIS` and before `PATH`.
 const MAKENSIS_DIRS: &[&str] = &["ProgramFiles(x86)", "ProgramFiles"];
 
-const USAGE: &str = "\
-Usage: cargo xtask <command>
-
-Commands:
-  dist      Build release binaries and collect them in dist/
-  dist-log  Same, as the usage-log build: local usage log, verbose mode and zip export
-            (folder name ends in -usagelog)
-  dist-server
-            Only oxiwg-server, the command for WireGuard servers (Linux targets; use
-            x86_64-unknown-linux-musl or aarch64-unknown-linux-musl to run on any distribution)
-  help      Show this help
-
-Options for dist and dist-log:
-  --target <triple>  Target to build for (default: the host)
-  --out <dir>        Output folder (default: <workspace>/dist)
-  --no-build         Only package binaries already in target/<triple>/release
-  --no-notices       Skip THIRD-PARTY/rust-dependencies.txt (needs cargo-about otherwise)
-  --installer        Windows targets: also build the setup program with NSIS 3.08+
-                     (dist/oxiwg-<version>-<platform>-setup.exe). Set MAKENSIS to the
-                     compiler's path if it isn't found (Linux/macOS: the nsis package)
-";
-
 type Result<T> = std::result::Result<T, String>;
 
+/// Repository tasks for OxiWG
+#[derive(Debug, Parser)]
+#[command(name = "cargo xtask", bin_name = "cargo xtask")]
+struct Cli {
+    #[command(subcommand)]
+    command: Task,
+}
+
+#[derive(Debug, Subcommand)]
+enum Task {
+    /// Build the client's release binaries and collect them in dist/
+    Dist(DistOptions),
+    /// Same as dist, as the usage-log build: local usage log, verbose mode and zip export
+    ///
+    /// The folder's name ends in -usagelog.
+    DistLog(DistOptions),
+    /// Build oxiwg-server, the command for WireGuard servers (Linux), and collect it in dist/
+    ///
+    /// By default it is a static program for this computer's architecture that runs on any Linux
+    /// distribution (<arch>-unknown-linux-musl). It can be built on Windows and macOS too.
+    #[command(mut_arg("target", |arg| {
+        arg.help("Linux target to build for [default: <arch>-unknown-linux-musl]")
+    }))]
+    DistServer(PackageOptions),
+    /// Build the Android app's APK and leave it in dist/
+    ///
+    /// Needs Flutter and the Android SDK. Signed with the key in OXIWG_KEYSTORE (its path) and
+    /// OXIWG_KEYSTORE_PASSWORD, or with this computer's debug key without them.
+    DistAndroid(AndroidOptions),
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let result = match args.first().map(String::as_str) {
-        Some("dist") => DistOptions::parse(&args[1..]).and_then(|opts| dist(&opts)),
-        Some("dist-log") => DistOptions::parse(&args[1..]).and_then(|opts| {
-            dist(&DistOptions {
-                usage_log: true,
-                ..opts
-            })
-        }),
-        Some("dist-server") => DistOptions::parse(&args[1..]).and_then(|opts| dist_server(&opts)),
-        None | Some("help" | "-h" | "--help") => {
-            print!("{USAGE}");
-            Ok(())
-        }
-        Some(other) => Err(format!("unknown command `{other}`\n\n{USAGE}")),
+    let result = match Cli::parse().command {
+        Task::Dist(opts) => dist(&opts, false),
+        Task::DistLog(opts) => dist(&opts, true),
+        Task::DistServer(opts) => dist_server(&opts),
+        Task::DistAndroid(opts) => dist_android(&opts),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -116,46 +126,50 @@ fn main() -> ExitCode {
     }
 }
 
-#[derive(Debug, Default)]
-struct DistOptions {
+#[derive(Debug, Args)]
+struct PackageOptions {
+    /// Target to build for [default: the host]
+    #[arg(long, value_name = "TRIPLE")]
     target: Option<String>,
+    /// Output folder [default: <workspace>/dist]
+    #[arg(long, value_name = "DIR")]
     out: Option<PathBuf>,
+    /// Only package binaries already in target/<triple>/release
+    #[arg(long)]
     no_build: bool,
+    /// Skip the Rust dependencies' license notices (they need cargo-about)
+    #[arg(long)]
     no_notices: bool,
-    /// Also build the Windows setup program.
+}
+
+#[derive(Debug, Args)]
+struct DistOptions {
+    #[command(flatten)]
+    package: PackageOptions,
+    /// Windows targets: also build the setup program with NSIS 3.08+
+    ///
+    /// It is dist/oxiwg-<version>-<platform>-setup.exe. Set MAKENSIS to the compiler's path if it
+    /// isn't found (Linux and macOS: the nsis package).
+    #[arg(long)]
     installer: bool,
-    /// The usage-log build (`dist-log`).
-    usage_log: bool,
 }
 
-impl DistOptions {
-    fn parse(args: &[String]) -> Result<Self> {
-        let mut opts = Self::default();
-        let mut it = args.iter();
-        while let Some(arg) = it.next() {
-            let mut value = |name: &str| {
-                it.next()
-                    .cloned()
-                    .ok_or_else(|| format!("`{name}` needs a value"))
-            };
-            match arg.as_str() {
-                "--target" => opts.target = Some(value("--target")?),
-                "--out" => opts.out = Some(PathBuf::from(value("--out")?)),
-                "--no-build" => opts.no_build = true,
-                "--no-notices" => opts.no_notices = true,
-                "--installer" => opts.installer = true,
-                "-h" | "--help" => {
-                    print!("{USAGE}");
-                    std::process::exit(0);
-                }
-                other => return Err(format!("unknown option `{other}`\n\n{USAGE}")),
-            }
-        }
-        Ok(opts)
-    }
+#[derive(Debug, Args)]
+struct AndroidOptions {
+    /// Build for the emulator on an x86-64 PC instead of 64-bit ARM phones
+    #[arg(long)]
+    emulator: bool,
+    /// Output folder [default: <workspace>/dist]
+    #[arg(long, value_name = "DIR")]
+    out: Option<PathBuf>,
 }
 
-fn dist(opts: &DistOptions) -> Result<()> {
+/// `dist`, or `dist-log` with `usage_log`.
+fn dist(opts: &DistOptions, usage_log: bool) -> Result<()> {
+    let DistOptions {
+        package: opts,
+        installer: with_installer,
+    } = opts;
     let root = workspace_root();
     let target = match &opts.target {
         Some(t) => t.clone(),
@@ -165,12 +179,12 @@ fn dist(opts: &DistOptions) -> Result<()> {
     let exe = if windows { ".exe" } else { "" };
 
     // Checked first, so a missing tool doesn't show up only after a long build.
-    if opts.installer && !windows {
+    if *with_installer && !windows {
         return Err(format!(
             "--installer is for Windows targets only (target: {target})"
         ));
     }
-    let makensis = if opts.installer {
+    let makensis = if *with_installer {
         Some(find_makensis()?)
     } else {
         None
@@ -179,11 +193,11 @@ fn dist(opts: &DistOptions) -> Result<()> {
         ensure_cargo_about()?;
     }
     if !opts.no_build {
-        build(&root, &target, opts.usage_log)?;
+        build(&root, &target, usage_log)?;
     }
 
     let release_dir = target_dir(&root)?.join(&target).join("release");
-    let suffix = if opts.usage_log { "-usagelog" } else { "" };
+    let suffix = if usage_log { "-usagelog" } else { "" };
     let name = format!("oxiwg-{}-{}{suffix}", commit(&root), platform_name(&target));
     let out = opts.out.clone().unwrap_or_else(|| root.join("dist")).join(&name);
 
@@ -241,31 +255,31 @@ fn dist(opts: &DistOptions) -> Result<()> {
 
 /// `dist-server`: a folder with `oxiwg-server` and its notices. Its name has no version, so that
 /// the link to the latest release's file never changes.
-fn dist_server(opts: &DistOptions) -> Result<()> {
+fn dist_server(opts: &PackageOptions) -> Result<()> {
     let root = workspace_root();
     let target = match &opts.target {
         Some(t) => t.clone(),
-        None => host_triple()?,
+        None => static_linux(&host_triple()?),
     };
     if !target.contains("linux") {
         return Err(format!("oxiwg-server is for Linux only (target: {target})"));
-    }
-    if opts.installer {
-        return Err("dist-server has no --installer".to_string());
     }
     if !opts.no_notices {
         ensure_cargo_about()?;
     }
     if !opts.no_build {
-        run(Command::new(cargo()).current_dir(&root).args([
-            "build",
-            "--release",
-            "--locked",
-            "--target",
-            &target,
-            "-p",
-            SERVER_PACKAGE,
-        ]))?;
+        ensure_target(&target)?;
+        let mut cmd = Command::new(cargo());
+        cmd.current_dir(&root)
+            .args(["build", "--release", "--locked", "--target", &target])
+            .args(["-p", SERVER_PACKAGE]);
+        // Windows and macOS have no linker for Linux, but Rust brings one. It is enough for musl:
+        // Rust has that C library too, and the server tool has no C code.
+        let linker = format!("CARGO_TARGET_{}_LINKER", target.to_uppercase().replace('-', "_"));
+        if !cfg!(target_os = "linux") && target.ends_with("-musl") && env::var_os(&linker).is_none() {
+            cmd.env(linker, "rust-lld");
+        }
+        run(&mut cmd)?;
     }
     let platform = platform_name(&target);
     let name = format!("oxiwg-server-{}", platform.trim_end_matches("-musl"));
@@ -288,6 +302,82 @@ fn dist_server(opts: &DistOptions) -> Result<()> {
     }
     println!("\nPackaged {}", out.display());
     github_env("PKG", &name)
+}
+
+/// `dist-android`: the APK, built by Flutter. Its Gradle build runs Cargo for `crates/android`.
+fn dist_android(opts: &AndroidOptions) -> Result<()> {
+    let root = workspace_root();
+    let (platform, rust_target, arch) = if opts.emulator {
+        ("android-x64", "x86_64-linux-android", "x64")
+    } else {
+        ("android-arm64", "aarch64-linux-android", "arm64")
+    };
+    // Checked first: Gradle takes minutes to get to these.
+    ensure_target(rust_target)?;
+    let keystore = env::var_os(KEYSTORE).map(PathBuf::from);
+    if let Some(path) = &keystore {
+        if !path.is_file() {
+            return Err(format!("{KEYSTORE}={} is not a file", path.display()));
+        }
+        if env::var_os(KEYSTORE_PASSWORD).is_none() {
+            return Err(format!("{KEYSTORE} is set but {KEYSTORE_PASSWORD} isn't"));
+        }
+    }
+
+    let app = root.join(ANDROID_DIR);
+    // Without the extension, Windows only looks for a flutter.exe.
+    let flutter = if cfg!(windows) { "flutter.bat" } else { "flutter" };
+    let mut cmd = Command::new(flutter);
+    cmd.current_dir(&app)
+        .args(["build", "apk", "--release", "--target-platform", platform]);
+    if let Some(path) = &keystore {
+        // Gradle would take a relative path from its own folder.
+        let path = std::path::absolute(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        cmd.env(KEYSTORE, path);
+    }
+    println!("Building the Android app for {platform}");
+    let status = cmd.status().map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => "Flutter was not found on PATH: install it from \
+             https://docs.flutter.dev/get-started/install (`flutter doctor` checks the Android SDK)"
+            .to_string(),
+        _ => format!("run {cmd:?}: {e}"),
+    })?;
+    if !status.success() {
+        return Err(format!("{cmd:?} failed ({status})"));
+    }
+
+    let out = opts.out.clone().unwrap_or_else(|| root.join("dist"));
+    fs::create_dir_all(&out).map_err(|e| format!("create {}: {e}", out.display()))?;
+    let name = format!("oxiwg-{}-android-{arch}.apk", commit(&root));
+    let apk = out.join(&name);
+    let built = app.join(ANDROID_APK);
+    let size = fs::copy(&built, &apk).map_err(|e| format!("copy {}: {e}", built.display()))?;
+    println!("\nPackaged {} ({})", apk.display(), human_size(size));
+    if keystore.is_none() {
+        println!(
+            "Signed with this computer's debug key ({KEYSTORE} is not set): it won't install as an \
+             update of an app signed with another key."
+        );
+    }
+    github_env("APK", &name)
+}
+
+/// The Linux target with musl for the architecture of `host`.
+fn static_linux(host: &str) -> String {
+    let arch = host.split('-').next().unwrap_or_default();
+    format!("{arch}-unknown-linux-musl")
+}
+
+/// Checks that Rust's standard library for `target` is installed.
+fn ensure_target(target: &str) -> Result<()> {
+    let dir = output(Command::new(rustc()).args(["--print", "target-libdir", "--target", target]))?;
+    if Path::new(dir.trim()).is_dir() {
+        Ok(())
+    } else {
+        Err(format!(
+            "Rust can't build for {target} yet: run `rustup target add {target}`"
+        ))
+    }
 }
 
 /// Appends `key=value` to `$GITHUB_ENV` when running in GitHub Actions.
@@ -539,9 +629,12 @@ fn cargo() -> OsString {
     env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
+fn rustc() -> OsString {
+    env::var_os("RUSTC").unwrap_or_else(|| "rustc".into())
+}
+
 fn host_triple() -> Result<String> {
-    let rustc = env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let out = output(Command::new(rustc).arg("-vV"))?;
+    let out = output(Command::new(rustc()).arg("-vV"))?;
     out.lines()
         .find_map(|l| l.strip_prefix("host: "))
         .map(|h| h.trim().to_string())
@@ -693,18 +786,33 @@ mod tests {
 
     #[test]
     fn parses_options() {
-        let args: Vec<String> = ["--target", "x86_64-pc-windows-gnu", "--no-build"]
-            .map(String::from)
-            .to_vec();
-        let opts = DistOptions::parse(&args).unwrap();
-        assert_eq!(opts.target.as_deref(), Some("x86_64-pc-windows-gnu"));
-        assert!(opts.no_build);
-        assert!(DistOptions::parse(&["--target".to_string()]).is_err());
-        assert!(
-            DistOptions::parse(&["--installer".to_string()])
-                .unwrap()
-                .installer
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+
+        let parse = |args: &str| Cli::try_parse_from(["xtask"].into_iter().chain(args.split(' ')));
+        let Task::Dist(opts) = parse("dist --target x86_64-pc-windows-gnu --no-build --installer")
+            .unwrap()
+            .command
+        else {
+            panic!("not dist");
+        };
+        assert_eq!(opts.package.target.as_deref(), Some("x86_64-pc-windows-gnu"));
+        assert!(opts.package.no_build && opts.installer && !opts.package.no_notices);
+        assert!(parse("dist --target").is_err());
+        assert!(parse("dist-server --installer").is_err());
+        assert!(matches!(
+            parse("dist-android --emulator").unwrap().command,
+            Task::DistAndroid(AndroidOptions { emulator: true, .. })
+        ));
+    }
+
+    #[test]
+    fn server_target_is_static_linux() {
+        assert_eq!(
+            static_linux("x86_64-pc-windows-msvc"),
+            "x86_64-unknown-linux-musl"
         );
+        assert_eq!(static_linux("aarch64-apple-darwin"), "aarch64-unknown-linux-musl");
     }
 
     #[test]

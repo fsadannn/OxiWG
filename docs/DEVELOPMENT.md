@@ -194,18 +194,22 @@ never leave Rust:
   log is never sent anywhere. This much detail is for the test builds.
 - Each tunnel is a `name.conf` in the app's private `no_backup` folder, not encrypted further yet.
 
-Building needs [Flutter](https://docs.flutter.dev/get-started/install), the Android SDK and NDK (Flutter
-says which version if it's missing), and the Rust target. Gradle builds the Rust part by itself:
+Building needs [Flutter](https://docs.flutter.dev/get-started/install), the Android SDK (Gradle downloads the
+NDK), Java 17 or newer (Android Studio brings one), and the Rust target:
 
 ```sh
 rustup target add aarch64-linux-android
-cd mobile
-flutter analyze && flutter test
-flutter build apk --release --target-platform android-arm64   # build/app/outputs/flutter-apk/app-release.apk
+cargo xtask dist-android                 # dist/oxiwg-<commit>-android-arm64.apk
+cd mobile && flutter analyze && flutter test
 ```
 
-Only 64-bit ARM is supported. For the emulator on a PC, add the `x86_64-linux-android` target and build
-with `--target-platform android-x64`.
+Flutter does the work: its Gradle build also runs Cargo for `crates/android`. `dist-android` runs
+`flutter build apk --release --target-platform android-arm64` in `mobile/`, after checking the Rust target
+and the signing key, and says when the APK is signed with the debug key. Running Flutter directly works
+too, but give it the platform: without it, it builds for the emulator as well.
+
+Only 64-bit ARM is supported. For the emulator on a PC, add the `x86_64-linux-android` target and use
+`cargo xtask dist-android --emulator`.
 
 **Signing.** Android only installs an update signed with the same key as the installed app. The key is not
 in the repository: give the build its path in `OXIWG_KEYSTORE` (key alias `oxiwg`) and its password in
@@ -310,14 +314,15 @@ cargo xtask dist                                    # host target
 cargo xtask dist --target x86_64-pc-windows-msvc    # another target (rustup target add it first)
 cargo xtask dist --no-build                         # repackage what is already built
 cargo xtask dist --no-notices                       # quick local test without cargo-about
-cargo xtask help
+cargo xtask help                                    # every command; `cargo xtask dist --help` for one
 ```
 
 Without cargo-about, `cargo xtask dist` offers to install it when run in a terminal (and fails with the
 command to run in scripts and CI). On `*-windows-msvc` targets it adds `-C target-feature=+crt-static` to your `RUSTFLAGS`, so the `.exe`
 files need no Visual C++ redistributable. The Windows build downloads the pinned Wintun and WireGuardNT
 zips (see `crates/platform-win/build.rs`); offline, point `OXIWG_DLL_DIR` at a folder with both DLLs.
-The xtask itself is `xtask/` (standard library only), run through the alias in `.cargo/config.toml`.
+The xtask itself is `xtask/` (its only dependency is clap, for the options and the help), run through the
+alias in `.cargo/config.toml`.
 
 **Third-party licenses.** Licenses of non-Rust components embedded in the binaries live in
 [`third-party/`](../third-party/README.md), copied verbatim from the pinned downloads; update them together
@@ -328,13 +333,16 @@ in `third-party/README.md`. The Rust crates' notices come from `cargo about` wit
 
 ### Server tool (`cargo xtask dist-server`)
 
-Builds only `oxiwg-server` into `dist/oxiwg-server-linux-<arch>/`, with its guide and licenses. Use a musl
-target for a static program that runs on any distribution:
+Builds only `oxiwg-server` into `dist/oxiwg-server-linux-<arch>/`, with its guide and licenses. By
+default it is a static program (musl) that runs on any distribution, for your computer's architecture;
+`--target` chooses another:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
-cargo xtask dist-server --target x86_64-unknown-linux-musl
+cargo xtask dist-server
 ```
+
+It builds on Windows and macOS too, with the linker that comes with Rust (`rust-lld`).
 
 **Releases.** Each program has its own versions, tags and releases, so one can come out without the
 others:
