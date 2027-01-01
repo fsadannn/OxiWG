@@ -6,7 +6,7 @@ import { fetchReleases, PRODUCTS, renderReleases, REPO } from "../releases.ts";
 
 // A failure here fails the build, so the published page is never replaced by an empty one.
 const releases = await fetchReleases(process.env.GITHUB_TOKEN);
-const description = "Downloads for OxiWG: the WireGuard desktop client, the server tool and the Android app.";
+const description = "Downloads for OxiWG: the WireGuard desktop client and the server tool.";
 ---
 
 <!doctype html>
@@ -25,7 +25,7 @@ const description = "Downloads for OxiWG: the WireGuard desktop client, the serv
       <img src={icon} alt="" width="72" height="72" />
       <div>
         <h1>OxiWG</h1>
-        <p>WireGuard for your computer, your server and your phone. Written in Rust.</p>
+        <p>WireGuard for your computer and your server. Written in Rust.</p>
       </div>
     </header>
 

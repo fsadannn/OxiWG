@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { assetLabel, PRODUCTS, releasesOf, renderReleases, type Release } from "./releases.ts";
 
-const [desktop, server, android] = PRODUCTS;
+const [desktop, server] = PRODUCTS;
 
 const release = (tag_name: string, extra: Partial<Release> = {}): Release => ({
   tag_name,
@@ -19,7 +19,6 @@ test("each program gets only its own tags", () => {
   const all = [release("server-v0.5.0"), release("v0.1.5"), release("android-v0.1.0"), release("vnext")];
   assert.deepEqual(tags(releasesOf(desktop, all)), ["v0.1.5"]);
   assert.deepEqual(tags(releasesOf(server, all)), ["server-v0.5.0"]);
-  assert.deepEqual(tags(releasesOf(android, all)), ["android-v0.1.0"]);
 });
 
 test("newest version first, whatever order they were published in", () => {
@@ -39,7 +38,7 @@ test("drafts and releases without files are left out", () => {
 });
 
 test("a program without releases says so", () => {
-  assert.match(renderReleases(android, [release("v1.0.0")]), /Not released yet/);
+  assert.match(renderReleases(server, [release("v1.0.0")]), /Not released yet/);
 });
 
 test("text from GitHub is escaped", () => {
