@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'motion.dart';
 import 'status.dart';
 
 /// Bytes per second.
@@ -18,6 +19,11 @@ class Model extends ChangeNotifier {
 
   /// Whether the tunnels were read: until then, none doesn't mean there are none.
   bool ready = false;
+
+  Animations animations = Animations.reduced;
+
+  /// Android leaves the app alone when it saves battery.
+  bool batteryAllowed = false;
 
   /// The last minute, one a second.
   final List<Speed> speeds = [];
@@ -72,8 +78,11 @@ class Model extends ChangeNotifier {
     _last = (now, rx, tx);
   }
 
-  /// The status and the tunnels.
+  /// Everything: it can have changed in Android's settings.
   Future<void> reload() async {
+    final settings = await channel.invokeMapMethod<Object?, Object?>('settings');
+    animations = Animations.values.asNameMap()[settings?['animations']] ?? Animations.reduced;
+    batteryAllowed = settings?['batteryAllowed'] as bool? ?? false;
     await _loadTunnels();
     await refresh();
   }
@@ -113,6 +122,13 @@ class Model extends ChangeNotifier {
   Future<void> rename(String from, String to) => _do('rename', {'from': from, 'to': to});
 
   Future<void> remove(String name) => _do('remove', name);
+
+  Future<void> setAnimations(Animations choice) => _do('animations', choice.name);
+
+  Future<void> openVpnSettings() => channel.invokeMethod<void>('vpnSettings');
+
+  /// Asks for the permission, or shows Android's list if the app already has it.
+  Future<void> openBatterySettings() => channel.invokeMethod<void>('batterySettings');
 
   Future<void> _do(String method, [Object? arguments]) async {
     await channel.invokeMethod<void>(method, arguments);

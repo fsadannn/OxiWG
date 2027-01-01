@@ -1,7 +1,7 @@
 name: oxiwg
 description: "OxiWG for Android."
 publish_to: 'none'
-version: 0.2.0+5
+version: 0.3.0+6
 
 environment:
   sdk: ^3.14.4

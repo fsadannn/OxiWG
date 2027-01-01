@@ -1,5 +1,9 @@
+import 'dart:math';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+
+import 'motion.dart';
 
 /// The app's icons: 24 by 24, drawn with a line.
 enum Glyph {
@@ -26,7 +30,9 @@ enum Glyph {
     '<rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2.5v2.5M20 14v6h-6"/>',
   ),
   check('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
-  lock('<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>');
+  lock('<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/>'),
+  battery('<rect x="3" y="7.5" width="15.5" height="9" rx="2"/><path d="M21 10.5v3M6.5 10.5v3M9.5 10.5v3"/>'),
+  spark('<path d="M3.5 12h4l2.5-6 4 12 2.5-6h4"/>');
 
   const Glyph(this.paths);
 
@@ -73,15 +79,46 @@ enum ShieldState {
 
 /// OxiWG's shield, with rings around it that tell the state apart.
 class Shield extends StatelessWidget {
-  const Shield(this.state, {super.key, required this.height, this.rings = true});
+  const Shield(
+    this.state, {
+    super.key,
+    required this.height,
+    this.rings = true,
+    this.wave = kAlwaysDismissedAnimation,
+  });
 
   final ShieldState state;
   final double height;
   final bool rings;
 
+  /// From 0 to 1, a wave that goes out through the rings.
+  final Animation<double> wave;
+
   @override
-  Widget build(BuildContext context) => SvgPicture.string(
-    _svg(state, rings),
+  Widget build(BuildContext context) {
+    final body = _picture(_body(state));
+    if (!rings) return body;
+    return Stack(
+      children: [
+        for (final (i, (scale, opacity)) in const [(1.22, .75), (1.44, .4), (1.68, .18)].indexed)
+          AnimatedBuilder(
+            animation: wave,
+            builder: (_, ring) {
+              final push = pow(sin(pi * (wave.value * 1.5 - i * .25).clamp(0, 1)), 2).toDouble();
+              return Opacity(
+                opacity: opacity + (1 - opacity) * .5 * push,
+                child: Transform.scale(scale: 1 + .035 * push, child: ring),
+              );
+            },
+            child: _picture(_ring(state, scale)),
+          ),
+        body,
+      ],
+    );
+  }
+
+  Widget _picture(String svg) => SvgPicture.string(
+    '<svg viewBox="${rings ? '-30 -98 572 706' : '80 40 352 434'}">$svg</svg>',
     height: height,
     width: height * (rings ? 572 / 706 : 352 / 434),
     excludeFromSemantics: true,
@@ -91,28 +128,83 @@ class Shield extends StatelessWidget {
   static const _inner =
       'M256 74 L400 113 L400 250 C400 343 338 401 256 438 C174 401 112 343 112 250 L112 113 Z';
 
-  static String _svg(ShieldState s, bool rings) {
+  static String _ring(ShieldState s, double scale) =>
+      '<path d="$_outline" transform="translate(256 256) scale($scale) translate(-256 -256)" '
+      'stroke="${s.rings}" stroke-opacity="${s == ShieldState.off ? .7 : 1}" '
+      'stroke-width="${5 / scale}" stroke-linecap="round" stroke-linejoin="round" fill="none"'
+      '${s == ShieldState.waiting ? ' stroke-dasharray="26 20"' : ''}/>';
+
+  static String _body(ShieldState s) {
     String gradient(String id, String top, String bottom) =>
         '<linearGradient id="$id" x1="0" y1="0" x2="0" y2="1">'
         '<stop offset="0" stop-color="$top"/><stop offset="1" stop-color="$bottom"/></linearGradient>';
-    String ring(double scale, double opacity) =>
-        '<path d="$_outline" transform="translate(256 256) scale($scale) translate(-256 -256)" '
-        'stroke="${s.rings}" stroke-opacity="${s == ShieldState.off ? opacity * .7 : opacity}" '
-        'stroke-width="${5 / scale}" stroke-linecap="round" stroke-linejoin="round" fill="none"'
-        '${s == ShieldState.waiting ? ' stroke-dasharray="26 20"' : ''}/>';
     // Flat without a tunnel, a wave with one.
     final flat = s == ShieldState.off || s == ShieldState.failing;
     final wave = flat ? 'M170 348 H344' : 'M168 352 C204 322 236 322 262 340 C288 358 318 360 346 334';
-    return '<svg viewBox="${rings ? '-30 -98 572 706' : '80 40 352 434'}"><defs>'
+    return '<defs>'
         '${gradient('b', s.bodyTop, s.bodyBottom)}${gradient('r', s.rimTop, s.rimBottom)}'
         '<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="170" x2="0" y2="302">'
         '<stop offset="0" stop-color="${s.lettersTop}"/><stop offset="1" stop-color="${s.lettersBottom}"/>'
         '</linearGradient></defs>'
-        '${rings ? ring(1.22, .75) + ring(1.44, .4) + ring(1.68, .18) : ''}'
         '<path d="$_outline" fill="url(#b)" stroke="url(#r)" stroke-width="7" stroke-linejoin="round"/>'
         '<path d="$_inner" fill="none" stroke="#000" stroke-opacity=".22" stroke-width="5"/>'
         '<g fill="none" stroke="url(#g)" stroke-width="22" stroke-linecap="round">'
         '<ellipse cx="204" cy="236" rx="56" ry="66"/><path d="M298 214 L362 288 M362 214 L298 288"/></g>'
-        '<path d="$wave" fill="none" stroke="#d3cdc8" stroke-width="8" stroke-linecap="round"/></svg>';
+        '<path d="$wave" fill="none" stroke="#d3cdc8" stroke-width="8" stroke-linecap="round"/>';
+  }
+}
+
+/// The shield of the state right now: it changes smoothly, as much as the user wants.
+class LiveShield extends StatefulWidget {
+  const LiveShield(this.state, {super.key, required this.height});
+
+  final ShieldState state;
+  final double height;
+
+  @override
+  State<LiveShield> createState() => _LiveShieldState();
+}
+
+class _LiveShieldState extends State<LiveShield> with SingleTickerProviderStateMixin {
+  late final _wave = AnimationController(vsync: this, duration: const Duration(milliseconds: 2600));
+  Animations _animations = Animations.none;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _animations = Animations.of(context);
+    if (_animations == Animations.full) {
+      _wave.repeat();
+    } else {
+      _wave.reset();
+    }
+  }
+
+  @override
+  void didUpdateWidget(LiveShield old) {
+    super.didUpdateWidget(old);
+    if (widget.state != old.state && _animations == Animations.reduced) _wave.forward(from: 0);
+  }
+
+  @override
+  void dispose() {
+    _wave.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final time = _animations == Animations.none ? Duration.zero : const Duration(milliseconds: 400);
+    return RepaintBoundary(
+      child: TweenAnimationBuilder(
+        tween: Tween(end: widget.height),
+        duration: time,
+        curve: Curves.easeInOut,
+        builder: (_, height, _) => AnimatedSwitcher(
+          duration: time,
+          child: Shield(widget.state, key: ValueKey(widget.state), height: height, wave: _wave),
+        ),
+      ),
+    );
   }
 }

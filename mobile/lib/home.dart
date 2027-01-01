@@ -217,9 +217,9 @@ class _HomePageState extends State<HomePage> {
                   'Try mobile data instead of Wi-Fi, or the other way around.',
               color: Ox.red,
             ),
-            const Text(
-              'Traffic for this tunnel stays on hold until you disconnect.',
-              style: TextStyle(fontSize: 14, height: 1.45, color: Ox.muted),
+            Text(
+              'Traffic for this tunnel stays on hold until ${s.lockdown ? 'the server answers' : 'you disconnect'}.',
+              style: const TextStyle(fontSize: 14, height: 1.45, color: Ox.muted),
             ),
           ],
           buttons: [
@@ -228,6 +228,9 @@ class _HomePageState extends State<HomePage> {
           ],
         );
     }
+    final direct = s.lockdown
+        ? 'If the kill switch is still on, nothing gets out until you connect'
+        : 'Your traffic goes out directly';
     if (_denied) {
       return _View(
         ShieldState.off,
@@ -249,7 +252,7 @@ class _HomePageState extends State<HomePage> {
         ShieldState.off,
         s.otherVpn ? 'Another VPN took over' : 'Turned off by Android',
         Ox.text,
-        s.otherVpn ? 'Android turned this tunnel off' : 'Your traffic goes out directly',
+        s.otherVpn ? 'Android turned this tunnel off' : direct,
         details: [
           s.otherVpn
               ? const Note(
@@ -269,7 +272,7 @@ class _HomePageState extends State<HomePage> {
       ShieldState.off,
       'Not connected',
       Ox.text,
-      'Your traffic goes out directly',
+      direct,
       big: s.error == null,
       details: [
         if (s.error case final error?) Note("It couldn't connect", error, color: Ox.red),
@@ -338,7 +341,7 @@ class _Hero extends StatelessWidget {
     mainAxisSize: MainAxisSize.min,
     spacing: 4,
     children: [
-      Shield(shield, height: height),
+      LiveShield(shield, height: height),
       Semantics(
         header: true,
         liveRegion: true,

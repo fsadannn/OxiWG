@@ -162,6 +162,13 @@ never leave Rust:
   visible, and every page draws from it. Android's side answers what it knows; the words are in Dart.
 - **Changing over** to another tunnel while connected keeps the old engine until the new TUN exists, so
   nothing goes around the VPN in between.
+- **Outside the window.** The notification only changes with the state, never with counters, so it doesn't
+  wake the phone up. `ConnectTile` is the quick settings button; it needs the phone unlocked to disconnect.
+- **Kill switch.** It is Android's own _Block connections without VPN_, which no app can turn on; the app
+  has a page that explains how. Android only says whether it is on while the VPN is up, so the app remembers
+  the last answer and words it with care when disconnected.
+- **Animations** has the desktop's three choices (`lib/motion.dart`). Android's own _Remove animations_
+  counts as _None_.
 - **QR codes.** `QrScanner.kt` shows the camera with CameraX and decodes with ZXing, on the phone. A
   tunnel's code has its private key: no picture is saved, and a code that isn't a tunnel is never shown.
 - `oxiwg-mobile` has nothing of Android: what only the app can do (keep the socket out of the VPN, look a
