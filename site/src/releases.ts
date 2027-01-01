@@ -49,13 +49,6 @@ export const PRODUCTS: Product[] = [
     tagPrefix: "server-v",
     guide: { text: "How to install and use it", url: `${REPO}/blob/main/docs/server.md` },
   },
-  {
-    id: "android",
-    name: "Android app",
-    platform: "Android 8 or later, 64-bit",
-    about: "The WireGuard client for phones and tablets, as an APK to install by hand.",
-    tagPrefix: "android-v",
-  },
 ];
 
 /** Every release, a page of 100 at a time. */

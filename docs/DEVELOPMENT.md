@@ -564,12 +564,15 @@ version in a comment next to it; update both together.
 
 [site/](../site) is the [downloads page](https://fsadannn.github.io/OxiWG/): one static page made with
 [Astro](https://astro.build), which lists the releases of each program. It tells them apart by the start of
-the tag (`v`, `server-v`, `android-v`), since only the client is marked as "latest" on GitHub.
+the tag (`v`, `server-v`), since only the client is marked as "latest" on GitHub.
 
 The releases are written into the page when it is built, and the visitor's browser then asks GitHub for the
 current ones. So a release shows up as soon as it is published, and the _Downloads page_ workflow is only
 needed after changing the page. Running it after a release is still worthwhile: GitHub limits
 anonymous requests per address, and a visitor over that limit sees the releases from the last build.
+
+The Android app is left out until it can be released. Adding it takes an entry in `PRODUCTS`
+([releases.ts](../site/src/releases.ts)) with the tag prefix `android-v`.
 
 ```sh
 cd site
