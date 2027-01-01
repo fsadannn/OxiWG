@@ -565,7 +565,7 @@ try {
         [void] (icacls $open /grant '*S-1-5-11:(OI)(CI)M')
         $r = Run (Join-Path $open 'oxiwg-service.exe') @('install') 60
         Check 'the service is not installed from a folder others can change' {
-            if ($r.Code -ne 0 -and $r.Text -match 'other users' -and -not (Get-Service OxiWG -ErrorAction SilentlyContinue)) { $true } else { "exit code $($r.Code) $($r.Text)" }
+            if ($r.Code -ne 0 -and (Log-Text) -match 'other users.*oxiwg-open' -and -not (Get-Service OxiWG -ErrorAction SilentlyContinue)) { $true } else { "exit code $($r.Code) $($r.Text)" }
         }
         Remove-Item $open -Recurse -Force
         $r = Run $service @('install') 60
@@ -648,7 +648,8 @@ try {
             if ($started -gt 0 -and $started -eq $ended) { $true } else { "$started started, $ended ended" }
         }
         Check 'no engine stopped responding' { $m = [regex]::Matches($log, '.*(not responding|too late|crashed).*'); if ($m.Count) { $m[0].Value } else { $true } }
-        Check 'no errors' { $m = [regex]::Matches($log, '.* ERROR .*'); if ($m.Count) { "$($m.Count), the first: $($m[0].Value.Trim())" } else { $true } }
+        # Except the one about the folder others can change, which is expected.
+        Check 'no errors' { $m = [regex]::Matches($log, '.* ERROR (?!.*oxiwg-open).*'); if ($m.Count) { "$($m.Count), the first: $($m[0].Value.Trim())" } else { $true } }
         Check 'no crash reports' { $c = @(Get-ChildItem (Join-Path $data 'crashes') -ErrorAction SilentlyContinue); if ($c) { "$($c.Count)" } else { $true } }
     }
 
