@@ -9,7 +9,10 @@ use std::time::{Duration, Instant, SystemTime};
 use boringtun::noise::errors::WireGuardError;
 use boringtun::noise::handshake::parse_handshake_anon;
 use boringtun::noise::rate_limiter::RateLimiter;
-use boringtun::noise::{IndexTable, Packet, Tunn, TunnResult};
+use boringtun::noise::{
+    COOKIE_REPLY_SZ, DATA_OVERHEAD_SZ, HANDSHAKE_INIT_SZ, IndexTable, MAX_PADDING, Packet, REJECT_AFTER_TIME,
+    Tunn, TunnResult,
+};
 use boringtun::x25519::{PublicKey, StaticSecret};
 use oxiwg_config::{Key, TunnelConfig};
 use oxiwg_platform::{Device, PacketBatch, PeerStats, PlatformError, Result, TunnelStats};
@@ -17,17 +20,12 @@ use tracing::{debug, info, trace, warn};
 
 use crate::AllowedIps;
 
-/// Extra space WireGuard adds to each packet, and the minimum for a handshake.
-const OVERHEAD: usize = 32;
-const MIN_BUF: usize = 148;
 /// Least bytes in a batch worth waking the helpers for.
 #[cfg(feature = "parallel-crypto")]
 const MIN_PARALLEL: usize = 16 * 1024;
 /// Encrypted batches waiting to be sent.
 #[cfg(feature = "parallel-crypto")]
 const SEND_QUEUE: usize = 8;
-/// Most bytes padding adds to a packet.
-const MAX_PADDING: usize = 15;
 /// boringtun's timers want a call every 250 ms while anything is going on (handshake
 /// retries, rekeys); an idle tunnel only has keepalives and session expiry, measured in
 /// seconds, so it ticks once a second.
@@ -41,12 +39,9 @@ const SOCKET_TIMEOUT: Duration = Duration::from_secs(2);
 const SOCKET_ERROR_PAUSE: Duration = Duration::from_millis(100);
 /// Handshakes per second before asking for cookies (boringtun's limit).
 const HANDSHAKE_RATE_LIMIT: u64 = 100;
-/// WireGuard drops a session this long after its handshake (`Reject-After-Time`).
-const SESSION_LIFE: Duration = Duration::from_secs(180);
-/// WireGuard message types (first byte).
-const MSG_HANDSHAKE_INIT: u8 = 1;
+/// First byte of a WireGuard data message.
+#[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
 const MSG_DATA: u8 = 4;
-const COOKIE_REPLY_LEN: usize = 64;
 
 /// Prepares the engine's UDP socket before anything is sent through it.
 pub type SocketHook = Arc<dyn Fn(&UdpSocket) -> std::io::Result<()> + Send + Sync>;
@@ -73,17 +68,6 @@ struct Peer {
     public_key: Key,
     tunn: Tunn,
     endpoint: Option<SocketAddr>,
-    /// When the first handshake request was sent since the peer last proved to be there.
-    asked: Option<Instant>,
-}
-
-impl Peer {
-    /// Call it with every message the tunnel wants sent.
-    fn note_sent(&mut self, message: &[u8]) {
-        if message.first() == Some(&MSG_HANDSHAKE_INIT) && self.asked.is_none() {
-            self.asked = Some(Instant::now());
-        }
-    }
 }
 
 struct Shared {
@@ -174,7 +158,6 @@ impl UserspaceEngine {
                 public_key: p.public_key,
                 tunn,
                 endpoint,
-                asked: None,
             }));
         }
 
@@ -195,7 +178,7 @@ impl UserspaceEngine {
         grow_buffers(&socket);
         info!(local = %socket.local_addr()?, peers = peers.len(), mtu, "userspace engine running");
 
-        let buf_len = (usize::from(mtu) + OVERHEAD).max(MIN_BUF) + 64;
+        let buf_len = (usize::from(mtu) + DATA_OVERHEAD_SZ).max(HANDSHAKE_INIT_SZ) + 64;
         #[cfg(any(target_os = "linux", target_os = "android"))]
         let gso = {
             // Never on Android: some phones' kernels accept every batch and lose it, without
@@ -272,7 +255,6 @@ impl UserspaceEngine {
             }
             let endpoint = peer.endpoint;
             if let TunnResult::WriteToNetwork(out) = peer.tunn.format_handshake_initiation(&mut dst, false) {
-                peer.note_sent(out);
                 self.shared.send(out, endpoint);
             }
         }
@@ -284,9 +266,9 @@ impl UserspaceEngine {
         let mut last = None;
         for p in &self.shared.peers {
             let peer = lock(p);
-            match peer.asked {
+            match peer.tunn.unanswered_since() {
                 Some(asked) => last = last.max(Some(asked)),
-                None if peer.tunn.stats().0.is_some_and(|age| age < SESSION_LIFE) => return None,
+                None if peer.tunn.stats().0.is_some_and(|age| age < REJECT_AFTER_TIME) => return None,
                 None => {}
             }
         }
@@ -583,7 +565,7 @@ fn device_loop(s: &Shared) {
             let mut work = recycled.try_recv().unwrap_or_default();
             std::mem::swap(&mut work.input, batch);
             let result = crew.submit(work, move |packet, out| {
-                let dst = out.packets.spare(packet.len() + OVERHEAD + MAX_PADDING);
+                let dst = out.packets.spare(packet.len() + DATA_OVERHEAD_SZ + MAX_PADDING);
                 // None only if the session ran out just now; the next batch won't get it.
                 if let Some(n) = session.seal(packet, dst).map(|d| d.len()) {
                     out.packets.commit(n);
@@ -636,7 +618,7 @@ fn read_loop(s: &Shared, mut offload: impl FnMut(&mut PacketBatch, Duration) -> 
                 continue;
             };
             // Only one larger than the MTU, if someone raised the adapter's, doesn't fit yet.
-            let needed = packet.len() + OVERHEAD + MAX_PADDING;
+            let needed = packet.len() + DATA_OVERHEAD_SZ + MAX_PADDING;
             if out.spare().len() < needed {
                 out.flush(s);
                 if out.spare().len() < needed {
@@ -649,7 +631,6 @@ fn read_loop(s: &Shared, mut offload: impl FnMut(&mut PacketBatch, Duration) -> 
             match peer.tunn.encapsulate(packet, out.spare()) {
                 TunnResult::WriteToNetwork(d) => {
                     let len = d.len();
-                    peer.note_sent(d);
                     drop(peer);
                     out.commit(s, len, endpoint);
                 }
@@ -754,9 +735,9 @@ enum Incoming {
 const WRITE_QUEUE: usize = 4;
 /// Most packets per batch given to a helper. Helpers may finish out of order, and all that can be
 /// on its way at once (the queue, one being written and one waiting to get in) has to fit in
-/// boringtun's replay window of 1024 packets, or late ones would be refused.
+/// boringtun's replay window, or late ones would be refused.
 #[cfg(all(feature = "parallel-crypto", target_os = "linux"))]
-const MAX_OPEN_PACKETS: usize = 1024 / (WRITE_QUEUE + 2) * 3 / 4;
+const MAX_OPEN_PACKETS: usize = boringtun::noise::REPLAY_WINDOW / (WRITE_QUEUE + 2) * 3 / 4;
 /// Batches of up to this many packets are written on the receiving thread when the writer is
 /// idle (more measured slower for small packets on Linux).
 const INLINE_WRITE: usize = 1;
@@ -960,7 +941,6 @@ fn write_opened(s: &Shared, i: usize, session: u32, from: SocketAddr, work: &cra
     if work.authentic > 0 {
         let mut peer = lock(&s.peers[i]);
         peer.tunn.note_received(session, work.bytes);
-        peer.asked = None;
         if peer.endpoint != Some(from) {
             debug!(%from, "peer endpoint changed");
             peer.endpoint = Some(from);
@@ -1043,7 +1023,7 @@ fn handle_datagram(s: &Shared, datagram: &[u8], from: SocketAddr, dst: &mut [u8]
     }
     // Before `peer_for`, which costs a Diffie-Hellman for a handshake initiation: anyone could
     // keep the CPU busy with garbage.
-    let mut cookie = [0u8; COOKIE_REPLY_LEN];
+    let mut cookie = [0u8; COOKIE_REPLY_SZ];
     let packet = match s.limiter.verify_packet(Some(from.ip()), datagram, &mut cookie) {
         Ok(packet) => packet,
         Err(TunnResult::WriteToNetwork(cookie)) => {
@@ -1058,52 +1038,37 @@ fn handle_datagram(s: &Shared, datagram: &[u8], from: SocketAddr, dst: &mut [u8]
         return;
     };
     let mut peer = lock(&s.peers[i]);
-    // Whether the datagram proved to come from the peer (it decrypted, or was a valid
-    // handshake message); only then may it move the peer's endpoint.
-    let mut authentic = false;
-    let is_data = datagram.first() == Some(&MSG_DATA);
+    let before = peer.tunn.authentic_messages();
     let mut packet = Some(packet);
     loop {
-        let first = packet.is_some();
         let result = match packet.take() {
             Some(packet) => peer.tunn.handle_verified_packet(packet, dst),
             None => peer.tunn.decapsulate(None, &[], dst), // the queue of pending packets
         };
         match result {
-            TunnResult::Done => {
-                // For a data message, Done is a keepalive that decrypted.
-                authentic |= first && is_data;
-                break;
-            }
+            TunnResult::Done => break,
             TunnResult::Err(WireGuardError::DuplicateCounter) => break,
             TunnResult::Err(e) => {
                 debug!(?e, %from, "datagram rejected");
                 break;
             }
             TunnResult::WriteToNetwork(out) => {
-                // Only an authentic message gets an answer.
-                authentic |= first;
                 s.send(out, Some(from));
                 continue;
             }
             TunnResult::WriteToTunnelV4(pkt, src_ip) => {
-                authentic = true;
                 deliver(s, i, pkt, src_ip.into(), out);
             }
             TunnResult::WriteToTunnelV6(pkt, src_ip) => {
-                authentic = true;
                 deliver(s, i, pkt, src_ip.into(), out);
             }
         }
         break;
     }
-    if authentic {
-        peer.asked = None;
-    }
     // Roaming: the peer may change IP/port; reply to where it last spoke from. Only
     // authenticated datagrams count, or anyone could redirect the tunnel's traffic by
     // spoofing a packet with a valid-looking header.
-    if authentic && peer.endpoint != Some(from) {
+    if peer.tunn.authentic_messages() != before && peer.endpoint != Some(from) {
         debug!(%from, "peer endpoint changed");
         peer.endpoint = Some(from);
     }
@@ -1135,7 +1100,6 @@ fn timer_loop(s: &Shared) {
             let endpoint = peer.endpoint;
             match peer.tunn.update_timers(&mut dst) {
                 TunnResult::WriteToNetwork(out) => {
-                    peer.note_sent(out);
                     s.send(out, endpoint);
                 }
                 TunnResult::Err(WireGuardError::ConnectionExpired) => {}

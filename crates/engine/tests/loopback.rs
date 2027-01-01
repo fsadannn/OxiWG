@@ -246,6 +246,57 @@ fn many_peers_on_one_socket() {
     server.stop();
 }
 
+/// A client that changes network keeps its tunnel with the first thing it sends from the new one,
+/// but a replay of what it sent before, from somewhere else, doesn't take its traffic away.
+#[test]
+fn only_an_authentic_message_moves_the_endpoint() {
+    let (_, client_public) = keypair(20);
+    let (b_priv, b_pub) = keypair(21);
+    let conf: TunnelConfig = format!(
+        "[Interface]\nPrivateKey = {b_priv}\n[Peer]\nPublicKey = {client_public}\nAllowedIPs = 10.0.0.2/32\n"
+    )
+    .parse()
+    .unwrap();
+    let (dev, inject, written) = mem_device();
+    let server = UserspaceEngine::start(&conf, dev, local()).unwrap();
+    let port = server.local_addr().unwrap().port();
+    let (server_ip, ip) = (Ipv4Addr::new(10, 0, 0, 1), Ipv4Addr::new(10, 0, 0, 2));
+    let timeout = Duration::from_secs(5);
+
+    let mut client = RawClient::connect(20, &b_pub, port, ip);
+    let hello = ipv4(client.ip, server_ip, b"hello");
+    client.send(&hello);
+    // The answer to the handshake; finishing it sends the packet that was waiting.
+    let mut buf = [0u8; 2048];
+    let n = client.socket.recv(&mut buf).unwrap();
+    let (mut input, mut out) = (&buf[..n], [0u8; 2048]);
+    while let TunnResult::WriteToNetwork(d) = client.tunn.decapsulate(None, input, &mut out) {
+        client.socket.send(d).unwrap();
+        input = &[];
+    }
+    assert_eq!(written.recv_timeout(timeout).unwrap(), hello);
+
+    let datagram = client.send(&hello);
+    assert_eq!(written.recv_timeout(timeout).unwrap(), hello);
+    let attacker = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    attacker.send_to(&datagram, ("127.0.0.1", port)).unwrap();
+    assert!(written.recv_timeout(Duration::from_millis(300)).is_err());
+    let answer = ipv4(server_ip, ip, b"still here");
+    inject.send(answer.clone()).unwrap();
+    assert_eq!(client.receive(), answer);
+
+    // A keepalive is enough to move.
+    let moved = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    moved.connect(("127.0.0.1", port)).unwrap();
+    moved.set_read_timeout(Some(timeout)).unwrap();
+    client.socket = moved;
+    client.send(&[]);
+    std::thread::sleep(Duration::from_millis(300));
+    let answer = ipv4(server_ip, ip, b"found you");
+    inject.send(answer.clone()).unwrap();
+    assert_eq!(client.receive(), answer);
+}
+
 #[test]
 fn wrong_key_never_delivers() {
     let (a_priv, _) = keypair(3);
