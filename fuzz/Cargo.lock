@@ -426,7 +426,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "oxiwg-config"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64",
  "getrandom 0.4.4",
@@ -438,7 +438,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-dnsleak"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "oxiwg-ipc",
  "rustls",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-ipc"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "libc",
  "oxiwg-platform",
@@ -479,7 +479,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-l2"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ipnet",
  "oxiwg-platform",
@@ -488,7 +488,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-platform"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ipnet",
  "libc",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "oxiwg-reports"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "crc32fast",
  "flate2",

@@ -49,6 +49,8 @@ fn stop_helper() -> Result<(), String> {
 /// keeps what an earlier registration said, or lets every interactive user in.
 pub fn install(owner: Option<Owner>) -> Result<(), String> {
     let exe = exe()?;
+    // Before stopping the helper, which would take its tunnel down for nothing.
+    sys::check(&exe)?;
     stop_helper()?;
     #[cfg(windows)]
     sys::install(&exe, owner)?;
@@ -128,6 +130,18 @@ mod sys {
     pub const UNIT: &str = "oxiwg.service";
     const UNIT_PATH: &str = "/etc/systemd/system/oxiwg.service";
 
+    /// systemd refuses programs with these in their path, however they are written.
+    pub fn check(exe: &Path) -> Result<(), String> {
+        let bad = |c: char| c.is_control() || "\"'\\".contains(c);
+        match exe.to_str() {
+            Some(p) if !p.contains(bad) => Ok(()),
+            _ => Err(format!(
+                "systemd can't run a program from {}: move OxiWG to a folder without quotes or backslashes in its path",
+                exe.display()
+            )),
+        }
+    }
+
     pub fn unit(exe: &Path) -> String {
         format!(
             "[Unit]\n\
@@ -143,7 +157,8 @@ mod sys {
              \n\
              [Install]\n\
              WantedBy=multi-user.target\n",
-            exe.display()
+            // `%` starts a systemd specifier.
+            exe.display().to_string().replace('%', "%%")
         )
     }
 
@@ -182,6 +197,10 @@ mod sys {
 
     fn xml_escape(s: &str) -> String {
         s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    }
+
+    pub fn check(_exe: &Path) -> Result<(), String> {
+        Ok(())
     }
 
     pub fn plist(exe: &Path) -> String {
@@ -240,7 +259,7 @@ mod sys {
 
 #[cfg(windows)]
 mod sys {
-    pub use crate::winsvc::{install, stop, uninstall};
+    pub use crate::winsvc::{check, install, stop, uninstall};
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -250,5 +269,16 @@ mod tests {
         let u = super::sys::unit(std::path::Path::new("/opt/OxiWG/oxiwg-service"));
         assert!(u.contains("ExecStart=\"/opt/OxiWG/oxiwg-service\" run\n"));
         assert!(u.contains("WantedBy=multi-user.target"));
+    }
+
+    #[test]
+    fn unit_with_special_characters_in_the_path() {
+        use super::sys::{check, unit};
+        let path = std::path::Path::new("/opt/100% mine $x/oxiwg-service");
+        assert!(check(path).is_ok());
+        assert!(unit(path).contains("ExecStart=\"/opt/100%% mine $x/oxiwg-service\" run\n"));
+        for bad in ["/opt/a\"b/x", "/opt/a'b/x", "/opt/a\\b/x", "/opt/a\nb/x"] {
+            assert!(check(std::path::Path::new(bad)).is_err(), "{bad:?}");
+        }
     }
 }

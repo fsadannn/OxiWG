@@ -4,6 +4,8 @@
 //! `check` and `up` work on a single `.conf` without the IPC loop, for testing.
 
 mod diag;
+#[cfg(windows)]
+mod folder;
 mod install;
 mod server;
 mod signals;

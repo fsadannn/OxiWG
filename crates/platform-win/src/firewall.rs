@@ -7,13 +7,13 @@
 //! Weights within the sublayer (highest wins):
 //! - 15 permit loopback
 //! - 14 permit DNS (port 53) to the tunnel's servers (with the kill switch, only through the
-//!   tunnel), and over allowed adapters
+//!   tunnel), and over allowed adapters; and the WireGuard server, if it listens on that port
 //! - 13 block all other DNS
 //! - 12 permit the tunnel, allowed adapters, endpoints, local networks (allow LAN), DHCP and NDP
 //! -  0 block everything (kill switch only)
 
 use std::mem::zeroed;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use ipnet::IpNet;
 use std::ptr::{null, null_mut};
@@ -78,6 +78,21 @@ impl Rule {
     }
 }
 
+/// Lets the encrypted traffic out to the WireGuard server.
+fn endpoint_rule(ep: &SocketAddr, weight: u8) -> Rule {
+    Rule {
+        family: if ep.is_ipv4() { Family::V4 } else { Family::V6 },
+        inbound: false,
+        weight,
+        permit: true,
+        conds: vec![
+            Cond::Protocol(IPPROTO_UDP),
+            Cond::RemoteAddr(ep.ip()),
+            Cond::RemotePort(ep.port()),
+        ],
+    }
+}
+
 /// Rules for the policy, independent of the API (so they can be reasoned about and tested).
 fn rules(policy: &FirewallPolicy) -> Vec<Rule> {
     let mut out = Vec::new();
@@ -114,6 +129,9 @@ fn rules(policy: &FirewallPolicy) -> Vec<Rule> {
                 });
             }
         }
+        for ep in policy.endpoints_on_dns_port() {
+            out.push(endpoint_rule(ep, 14));
+        }
         // Allowed adapters (e.g. another VPN client's) keep their own DNS.
         for &i in &policy.allowed_interfaces {
             for proto in [IPPROTO_UDP, IPPROTO_TCP] {
@@ -146,18 +164,7 @@ fn rules(policy: &FirewallPolicy) -> Vec<Rule> {
             both(&mut out, true, 12, true, vec![Cond::LocalInterface(i)]);
         }
         for ep in &policy.allowed_endpoints {
-            let family = if ep.is_ipv4() { Family::V4 } else { Family::V6 };
-            out.push(Rule {
-                family,
-                inbound: false,
-                weight: 12,
-                permit: true,
-                conds: vec![
-                    Cond::Protocol(IPPROTO_UDP),
-                    Cond::RemoteAddr(ep.ip()),
-                    Cond::RemotePort(ep.port()),
-                ],
-            });
+            out.push(endpoint_rule(ep, 12));
         }
         // Allow LAN: the local network's ranges, both directions.
         for net in &policy.allowed_networks {
@@ -565,6 +572,29 @@ mod tests {
         permits.retain(|r| r.permit && r.conds.iter().any(|c| matches!(c, Cond::RemoteAddr(_))));
         permits.retain(|r| r.conds.contains(&Cond::RemotePort(53)));
         permits
+    }
+
+    #[test]
+    fn a_wireguard_server_on_the_dns_port_is_reachable() {
+        let on_dns_port = Cond::RemoteAddr("203.0.113.10".parse().unwrap());
+        for kill_switch in [false, true] {
+            let policy = FirewallPolicy {
+                kill_switch,
+                tunnel_interface: 9,
+                allowed_endpoints: vec![
+                    "203.0.113.10:53".parse().unwrap(),
+                    "203.0.113.11:51820".parse().unwrap(),
+                ],
+                dns_servers: Some(vec!["10.0.0.1".parse().unwrap()]),
+                ..Default::default()
+            };
+            let above_the_block: Vec<Rule> = rules(&policy)
+                .into_iter()
+                .filter(|r| r.weight > 13 && r.conds.contains(&on_dns_port))
+                .collect();
+            assert_eq!(above_the_block.len(), 1);
+            assert!(above_the_block[0].conds.contains(&Cond::Protocol(IPPROTO_UDP)));
+        }
     }
 
     #[test]

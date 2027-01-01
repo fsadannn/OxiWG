@@ -74,6 +74,12 @@ impl FirewallPolicy {
     pub fn only_through_tunnel(&self, server: IpAddr) -> bool {
         self.kill_switch && !self.allowed_networks.iter().any(|n| n.contains(&server))
     }
+
+    /// WireGuard servers that listen on the DNS port: DNS protection has to let them through first,
+    /// or it blocks the tunnel itself.
+    pub fn endpoints_on_dns_port(&self) -> impl Iterator<Item = &SocketAddr> {
+        self.allowed_endpoints.iter().filter(|e| e.port() == 53)
+    }
 }
 
 pub trait Firewall: Send {
