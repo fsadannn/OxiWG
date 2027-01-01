@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use oxiwg_ipc::ServiceMode;
 use oxiwg_ipc::transport::OWNER_OPTION;
 use oxiwg_platform_win::OsPlatform;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 use windows_service::service::{
     ServiceAccess, ServiceControl, ServiceControlAccept, ServiceErrorControl, ServiceExitCode, ServiceInfo,
     ServiceStartType, ServiceState, ServiceStatus, ServiceType,
@@ -23,7 +23,7 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::server;
+use crate::{folder, server};
 
 pub const NAME: &str = "OxiWG";
 const DISPLAY_NAME: &str = "OxiWG tunnel service";
@@ -105,20 +105,38 @@ fn owner_in(command: &str) -> Option<String> {
     words.next().map(str::to_owned)
 }
 
-/// The user an existing registration is for, so that an upgrade (the installer doesn't know
-/// the user) keeps the service as private as it was.
-fn registered_owner() -> Option<String> {
+/// The command line of an existing registration.
+fn registered_command() -> Option<String> {
     let svc = manager(ServiceManagerAccess::CONNECT)
         .ok()?
         .open_service(NAME, ServiceAccess::QUERY_CONFIG)
         .ok()?;
     let config = svc.query_config().ok()?;
-    owner_in(&config.executable_path.to_string_lossy())
+    Some(config.executable_path.to_string_lossy().into_owned())
+}
+
+/// Refuses a folder where other users could replace the program, which would run as SYSTEM.
+pub fn check(exe: &Path) -> Result<(), String> {
+    if folder::is_protected(exe).map_err(|e| format!("checking who can change {}: {e}", exe.display()))? {
+        return Ok(());
+    }
+    let dir = exe.parent().unwrap_or(exe).display();
+    // An upgrade of one that already ran from here: refusing would only leave it stopped.
+    if registered_command().is_some_and(|c| c.contains(&*exe.to_string_lossy())) {
+        warn!("other users of this computer can change the programs in {dir}: move OxiWG to Program Files");
+        return Ok(());
+    }
+    Err(format!(
+        "other users of this computer can change the programs in {dir}, and the service runs with full rights: \
+         use the setup program, or move OxiWG to a folder inside Program Files"
+    ))
 }
 
 pub fn install(exe: &Path, owner: Option<String>) -> Result<(), String> {
     let mut launch_arguments: Vec<OsString> = vec!["service".into()];
-    if let Some(sid) = owner.or_else(registered_owner) {
+    // The user an existing registration is for, so that an upgrade (the installer doesn't know
+    // the user) keeps the service as private as it was.
+    if let Some(sid) = owner.or_else(|| registered_command().as_deref().and_then(owner_in)) {
         launch_arguments.extend([OWNER_OPTION.into(), sid.into()]);
     }
     // Replace an older registration (e.g. one pointing to a previous install folder).

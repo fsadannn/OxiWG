@@ -24,6 +24,11 @@ What changes for people who use OxiWG, newest version first. The format follows
   - **Windows:** computers with several users are better protected from each other: OxiWG's data folder can
     only be changed by administrators, and OxiWG's programs check who they are talking to. Anything in that
     folder that another user put there is set aside, with a name ending in `.untrusted-` and a number.
+  - **Windows:** the system service is only installed from a folder that other users of the computer can't
+    change, such as Program Files, where the setup program puts it. If you use the archive from another
+    folder, move it there first. A service that is already installed keeps working.
+  - New tunnels can't have a name that starts with `-` or that Windows reserves, such as `CON`. Existing ones
+    keep working.
   - The preshared key could end up in a debug message.
 
 ### Fixed
@@ -43,6 +48,9 @@ What changes for people who use OxiWG, newest version first. The format follows
   switch back once so that it is converted too.
 - A mistake in `DNS =`, such as `1.1.1.300`, is reported when importing or saving the tunnel. Before, it was
   taken as a search domain and the tunnel went up without that server.
+- With DNS protection on, a WireGuard server that listens on port 53 was blocked.
+- **Linux:** the system service didn't start if the path of the program had a `%`. With quotes or backslashes,
+  which systemd doesn't allow, it now says so.
 - **Userspace and TAP:** a packet too big for the tunnel could stop the engine, and an error of the network
   that didn't go away could use a whole processor core.
 

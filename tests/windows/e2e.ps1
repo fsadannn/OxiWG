@@ -559,6 +559,15 @@ try {
         $r = Run $service @('stop') 60
         Check 'the helper stops with a tunnel up' { if ($null -ne (Wait-For 15 { -not (Get-Process oxiwg-service -ErrorAction SilentlyContinue) })) { $true } else { "exit code $($r.Code) $($r.Text)" } }
         Check-Direct 'after that'
+        # From a folder that every user of the computer can change.
+        $open = Join-Path $env:SystemDrive 'oxiwg-open'
+        Copy-Item $app $open -Recurse
+        [void] (icacls $open /grant '*S-1-5-11:(OI)(CI)M')
+        $r = Run (Join-Path $open 'oxiwg-service.exe') @('install') 60
+        Check 'the service is not installed from a folder others can change' {
+            if ($r.Code -ne 0 -and $r.Text -match 'other users' -and -not (Get-Service OxiWG -ErrorAction SilentlyContinue)) { $true } else { "exit code $($r.Code) $($r.Text)" }
+        }
+        Remove-Item $open -Recurse -Force
         $r = Run $service @('install') 60
         Check 'the service is installed again' { if ($r.Code -eq 0 -and $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' })) { $true } else { "exit code $($r.Code) $($r.Text)" } }
         $r = Run $cli @('connect', 'helper')

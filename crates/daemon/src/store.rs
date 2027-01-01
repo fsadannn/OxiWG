@@ -15,6 +15,8 @@ use crate::secret::{self, CONF_EXT};
 pub enum StoreError {
     #[error("invalid tunnel name `{0}`: use 1-15 letters, digits or `_=+.-`")]
     InvalidName(String),
+    #[error("the tunnel name `{0}` can't be used: it starts with `-` or is reserved by Windows")]
+    ReservedName(String),
     #[error("no tunnel named `{0}`")]
     NotFound(String),
     #[error("invalid configuration: {0}")]
@@ -39,6 +41,26 @@ pub fn validate_name(name: &str) -> Result<()> {
     } else {
         Err(StoreError::InvalidName(name.into()))
     }
+}
+
+/// For a tunnel that doesn't exist yet: also refuses names that bring trouble. Tunnels already saved
+/// with one still work, and can be renamed.
+pub fn validate_new_name(name: &str) -> Result<()> {
+    validate_name(name)?;
+    // Other programs would take it for an option.
+    if name.starts_with('-') {
+        return Err(StoreError::ReservedName(name.into()));
+    }
+    // Device names on Windows, with any extension. Refused everywhere, so a tunnel can move between systems.
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n.as_bytes()[0].is_ascii_digit())
+    };
+    if ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str()) || numbered("COM") || numbered("LPT") {
+        return Err(StoreError::ReservedName(name.into()));
+    }
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -132,7 +154,9 @@ impl Store {
 
     /// Validates and stores a `.conf`, replacing one with the same name. Its settings are kept.
     pub fn import(&self, name: &str, conf: &str) -> Result<()> {
-        validate_name(name)?;
+        if !self.exists(name) {
+            validate_new_name(name)?;
+        }
         conf.parse::<TunnelConfig>()?;
         write_private(&self.conf_path(name), &secret::protect(conf.as_bytes())?)?;
         Ok(())
@@ -185,4 +209,45 @@ fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
     let tmp = PathBuf::from(tmp);
     io::Write::write_all(&mut secret::create_private(&tmp)?, data)?;
     fs::rename(&tmp, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_names_that_bring_trouble_are_refused() {
+        for bad in [
+            "-x", "--help", "CON", "nul", "aux.home", "com1", "LPT9.x", "../x", "",
+        ] {
+            assert!(validate_new_name(bad).is_err(), "{bad}");
+        }
+        for good in [
+            "home", "a-b", "_x", "console", "com", "com10", "comx", "nul-1", "my.con",
+        ] {
+            assert!(validate_new_name(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_tunnel_already_saved_with_a_refused_name_still_works() {
+        let dir = std::env::temp_dir().join(format!("oxiwg-names-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = Store::open(&dir).unwrap();
+        let conf = "[Interface]\nPrivateKey = AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n";
+        assert!(matches!(
+            store.import("-old", conf),
+            Err(StoreError::ReservedName(_))
+        ));
+        write_private(
+            &store.conf_path("-old"),
+            &secret::protect(conf.as_bytes()).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(store.names().unwrap(), ["-old"]);
+        store.import("-old", conf).unwrap();
+        assert_eq!(store.conf_text("-old").unwrap(), conf);
+        store.remove("-old").unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
