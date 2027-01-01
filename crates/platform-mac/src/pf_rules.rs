@@ -2,7 +2,7 @@
 //! is tested on every OS; `firewall.rs` loads the result on macOS.
 //!
 //! Every rule is `quick`, so the first match wins and the order below is the priority:
-//! loopback, DNS protection (allowed adapters keep their DNS), then (kill switch only) the tunnel, allowed adapters,
+//! loopback, a WireGuard server on the DNS port, DNS protection (allowed adapters keep their DNS), then (kill switch only) the tunnel, allowed adapters,
 //! endpoints, DHCP and IPv6 neighbor discovery, and finally block everything else.
 
 use std::net::{IpAddr, SocketAddr};
@@ -45,6 +45,7 @@ fn endpoint_rule(ep: &SocketAddr) -> String {
 pub fn ruleset(policy: &FirewallPolicy, tunnel: &str, allowed: &[String]) -> String {
     let mut rules = vec!["pass out quick on lo0 all".to_owned()];
     if let Some(servers) = &policy.dns_servers {
+        rules.extend(policy.endpoints_on_dns_port().map(endpoint_rule));
         // Allowed adapters (e.g. another VPN client's) keep their own DNS.
         rules.extend(
             allowed
@@ -136,6 +137,24 @@ mod tests {
         // Without IPv6 servers, all DNS over IPv6 is blocked.
         assert!(r.contains("block drop out quick inet6 proto { tcp, udp } from any to any port 53"));
         assert!(!r.contains("inet6 proto { tcp, udp } from any to {"));
+    }
+
+    #[test]
+    fn a_wireguard_server_on_the_dns_port_is_reachable() {
+        let p = FirewallPolicy {
+            allowed_endpoints: vec![
+                "203.0.113.10:53".parse().unwrap(),
+                "203.0.113.11:51820".parse().unwrap(),
+            ],
+            dns_servers: Some(vec!["10.0.0.1".parse().unwrap()]),
+            ..Default::default()
+        };
+        let r = ruleset(&p, "utun5", &[]);
+        let server = r
+            .find("pass out quick inet proto udp from any to 203.0.113.10 port 53")
+            .unwrap();
+        assert!(server < r.find("block drop out quick inet proto").unwrap());
+        assert!(!r.contains("203.0.113.11"));
     }
 
     #[test]

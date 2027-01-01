@@ -17,7 +17,8 @@ cargo build --release -p oxiwg-service -p oxiwg-tray -p oxiwg-cli
 
 Copy `oxiwg-service.exe`, `oxiwg-tray.exe` and `oxiwg.exe` from `target\release` into one folder, for
 example `C:\Program Files\OxiWG\`. They must stay together: the tray starts `oxiwg-service.exe` from
-its own folder, and `install` registers the service from wherever it is.
+its own folder, and `install` registers the service from wherever it is, unless other users of the
+computer can change that folder (as in most folders outside `Program Files` and your user folder).
 
 Logs: `%ProgramData%\OxiWG\oxiwg-service.log` (helper and Windows service), or the console when the
 service runs by hand. More detail: `$env:OXIWG_LOG="debug"`.

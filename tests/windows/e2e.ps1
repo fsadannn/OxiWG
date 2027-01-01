@@ -559,6 +559,15 @@ try {
         $r = Run $service @('stop') 60
         Check 'the helper stops with a tunnel up' { if ($null -ne (Wait-For 15 { -not (Get-Process oxiwg-service -ErrorAction SilentlyContinue) })) { $true } else { "exit code $($r.Code) $($r.Text)" } }
         Check-Direct 'after that'
+        # From a folder that every user of the computer can change.
+        $open = Join-Path $env:SystemDrive 'oxiwg-open'
+        Copy-Item $app $open -Recurse
+        [void] (icacls $open /grant '*S-1-5-11:(OI)(CI)M')
+        $r = Run (Join-Path $open 'oxiwg-service.exe') @('install') 60
+        Check 'the service is not installed from a folder others can change' {
+            if ($r.Code -ne 0 -and (Log-Text) -match 'other users.*oxiwg-open' -and -not (Get-Service OxiWG -ErrorAction SilentlyContinue)) { $true } else { "exit code $($r.Code) $($r.Text)" }
+        }
+        Remove-Item $open -Recurse -Force
         $r = Run $service @('install') 60
         Check 'the service is installed again' { if ($r.Code -eq 0 -and $null -ne (Wait-For 20 { (Oxi @('engines')).Text -match 'Kernel' })) { $true } else { "exit code $($r.Code) $($r.Text)" } }
         $r = Run $cli @('connect', 'helper')
@@ -639,7 +648,8 @@ try {
             if ($started -gt 0 -and $started -eq $ended) { $true } else { "$started started, $ended ended" }
         }
         Check 'no engine stopped responding' { $m = [regex]::Matches($log, '.*(not responding|too late|crashed).*'); if ($m.Count) { $m[0].Value } else { $true } }
-        Check 'no errors' { $m = [regex]::Matches($log, '.* ERROR .*'); if ($m.Count) { "$($m.Count), the first: $($m[0].Value.Trim())" } else { $true } }
+        # Except the one about the folder others can change, which is expected.
+        Check 'no errors' { $m = [regex]::Matches($log, '.* ERROR (?!.*oxiwg-open).*'); if ($m.Count) { "$($m.Count), the first: $($m[0].Value.Trim())" } else { $true } }
         Check 'no crash reports' { $c = @(Get-ChildItem (Join-Path $data 'crashes') -ErrorAction SilentlyContinue); if ($c) { "$($c.Count)" } else { $true } }
     }
 

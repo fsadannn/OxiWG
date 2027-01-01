@@ -56,6 +56,7 @@ fn endpoint_rule(ep: &SocketAddr) -> String {
 pub fn ruleset(policy: &FirewallPolicy) -> String {
     let mut rules = vec!["oif \"lo\" accept".to_owned()];
     if let Some(servers) = &policy.dns_servers {
+        rules.extend(policy.endpoints_on_dns_port().map(endpoint_rule));
         // Allowed adapters (e.g. another VPN client's) keep their own DNS.
         for i in &policy.allowed_interfaces {
             rules.push(format!("oif {i} meta l4proto {{ tcp, udp }} th dport 53 accept"));
@@ -147,6 +148,22 @@ impl Drop for NftFirewall {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wireguard_server_on_the_dns_port_is_reachable() {
+        let p = FirewallPolicy {
+            allowed_endpoints: vec![
+                "203.0.113.10:53".parse().unwrap(),
+                "203.0.113.11:51820".parse().unwrap(),
+            ],
+            dns_servers: Some(vec!["10.0.0.1".parse().unwrap()]),
+            ..Default::default()
+        };
+        let r = ruleset(&p);
+        let server = r.find("ip daddr 203.0.113.10 udp dport 53 accept").unwrap();
+        assert!(server < r.find("th dport 53 ip daddr").unwrap());
+        assert!(!r.contains("203.0.113.11"));
+    }
 
     #[test]
     fn kill_switch_ruleset() {

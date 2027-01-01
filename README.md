@@ -83,7 +83,8 @@ client and the [server tool](docs/server.md).
   [usage-log build](#usage-log-build).
 
 Keep the three programs together in one folder, which should be their final place if you plan to
-install the system service.
+install the system service. On Windows, the service is only installed from a folder other users can't
+change, such as one inside `Program Files`.
 
 ### Windows installer
 
