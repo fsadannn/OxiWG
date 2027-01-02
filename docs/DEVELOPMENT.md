@@ -189,9 +189,10 @@ never leave Rust:
 - **Log.** `oxiwg_mobile::log` writes the engine's log, every handshake message included, to a file in the
   same private folder (up to two of 4 MB). `TestLog.kt` adds what the phone was doing: a sample every 10 s
   while connected and awake (counters, CPU per engine thread, signal, current), screen, sleep, battery saver
-  and network changes. After connecting it also pings the tunnel's DNS server (or 1.1.1.1) with small and
-  full packets, alone and three at once. _Save report_ writes all of it where the user chooses; the
-  log is never sent anywhere. This much detail is for the test builds.
+  and network changes, and which version of the app was asked to connect or disconnect, and from where (the
+  app, the tile, the notification or Android). After connecting it also pings the tunnel's DNS server (or
+  1.1.1.1) with small and full packets, alone and three at once. _Save report_ writes all of it where the
+  user chooses; the log is never sent anywhere. This much detail is for the test builds.
 - Each tunnel is a `name.conf` in the app's private `no_backup` folder, not encrypted further yet.
 
 Building needs [Flutter](https://docs.flutter.dev/get-started/install), the Android SDK (Gradle downloads the

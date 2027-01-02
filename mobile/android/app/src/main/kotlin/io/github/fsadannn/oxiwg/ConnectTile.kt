@@ -21,9 +21,9 @@ class ConnectTile : TileService() {
     override fun onClick() {
         when {
             // With the phone locked, only its owner can take the tunnel down.
-            TunnelService.state != "disconnected" -> unlocked { TunnelService.disconnect(this) }
+            TunnelService.state != "disconnected" -> unlocked { TunnelService.disconnect(this, "the tile") }
             TunnelStore(this).selected == null || VpnService.prepare(this) != null -> unlocked(::openApp)
-            else -> TunnelService.connect(this)
+            else -> TunnelService.connect(this, "the tile")
         }
     }
 
